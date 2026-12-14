@@ -27,7 +27,7 @@ chmod +x "$tmp/bin/gh" "$tmp/bin/claude"
 echo "Review this." > "$tmp/job/instructions.md"
 
 sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "https://github.com/acme/api/pull/7" \
-  "$tmp/bin/gh" 100000 "$tmp/bin/claude" -p --output-format json --tools ""
+  "$tmp/bin/gh" 100000 - "$tmp/bin/claude" -p --output-format json --tools ""
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 [ "$(cat "$tmp/job/code")" = "0" ] || fail "exit code $(cat "$tmp/job/code")"
@@ -40,10 +40,86 @@ grep -q '^<diff>$' "$tmp/prompt-seen.txt" && grep -q '^</diff>$' "$tmp/prompt-se
 grep -q '^<pr_metadata>$' "$tmp/prompt-seen.txt" || fail "metadata marked as untrusted"
 [ "$(sed -n 1p "$tmp/args-seen.txt")" = "-p" ] || fail "claude runs with -p"
 [ "$(tail -n 1 "$tmp/args-seen.txt")" = "" ] || fail "empty --tools value survives"
+[ "$(cat "$tmp/job/checkout")" = "no" ] && [ ! -e "$tmp/job/src" ] || fail "diff only: no checkout"
+
+# With a clone URL the worker checks pull/7/head out into src/: no .git, no secrets, no symlinks.
+mkdir -p "$tmp/origin"
+(
+  cd "$tmp/origin" && git init -q && git config user.email t@t && git config user.name t
+  mkdir -p app && echo "export const x = 1;" > app/x.js && echo "API_KEY=CANARY" > .env && echo "K" > app/server.key
+  echo "s" > .env.local && echo "S" > PROD.ENV && echo "S" > Deploy.PEM && echo "S" > .git-credentials
+  ln -s /etc/hosts escape && git add -A && git commit -qm pr
+  git update-ref refs/pull/7/head HEAD
+)
+rm -rf "$tmp/job2"; mkdir -p "$tmp/job2"; echo "Review this." > "$tmp/job2/instructions.md"
+printf 'k3y9suffix01' > "$tmp/job2/boundary"
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job2" "https://github.com/acme/api/pull/7" \
+  "$tmp/bin/gh" 100000 "file://$tmp/origin" "$tmp/bin/claude" -p
+[ "$(cat "$tmp/job2/checkout")" = "yes" ] || fail "checkout: $(cat "$tmp/job2/checkout.err")"
+grep -q 'export const x' "$tmp/job2/src/app/x.js" || fail "checkout has the PR's files"
+[ ! -e "$tmp/job2/src/.git" ] || fail "checkout keeps no .git"
+[ ! -e "$tmp/job2/src/.env" ] && [ ! -e "$tmp/job2/src/.env.local" ] && [ ! -e "$tmp/job2/src/app/server.key" ] || fail "secrets removed"
+[ ! -e "$tmp/job2/src/Deploy.PEM" ] && [ ! -e "$tmp/job2/src/.git-credentials" ] || fail "secrets removed whatever their case"
+grep -q '^<diff_k3y9suffix01>$' "$tmp/prompt-seen.txt" && grep -q '^</pr_metadata_k3y9suffix01>$' "$tmp/prompt-seen.txt" || fail "tags carry the job's suffix"
+[ -f "$tmp/job2/src/escape" ] && [ ! -L "$tmp/job2/src/escape" ] || fail "symlinks become plain files"
+grep -q 'checkout of the PR' "$tmp/prompt-seen.txt" && fail "no failure note when the checkout worked"
+
+# A checkout that fails is no error: the review goes on with the diff, and the prompt says so.
+rm -rf "$tmp/job3"; mkdir -p "$tmp/job3"; echo "Review this." > "$tmp/job3/instructions.md"
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job3" "https://github.com/acme/api/pull/7" \
+  "$tmp/bin/gh" 100000 "file://$tmp/no-such-repo" "$tmp/bin/claude" -p
+[ "$(cat "$tmp/job3/code")" = "0" ] || fail "a failed checkout fails the review"
+[ "$(cat "$tmp/job3/checkout")" = "no" ] && [ ! -e "$tmp/job3/src" ] || fail "failed checkout leaves no src"
+grep -q 'checkout of the PR.s files failed' "$tmp/prompt-seen.txt" || fail "failed checkout is told to the agent"
+
+# Lock files and machine-written files reach the agent as a note, not their hunks; prose and code stay.
+long=$(awk 'BEGIN { while (i++ < 3000) printf "x" }')
+cat > "$tmp/bin/gh-gen" << EOF
+#!/bin/sh
+case "\$1 \$2" in
+  "pr view") echo '{"number":7,"title":"Fix","body":"b","headRefOid":"aaa"}' ;;
+  "pr diff")
+    printf 'diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml\n--- a/pnpm-lock.yaml\n+++ b/pnpm-lock.yaml\n@@ -1 +1 @@\n-lockold\n+locknew\n'
+    for f in src/messages.js docs/spec.md; do
+      printf 'diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1,4 @@\n' \$f \$f \$f \$f
+      for i in 1 2 3 4; do printf '+%s\n' "$long"; done
+    done
+    printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/bin/gh-gen"
+rm -rf "$tmp/job4"; mkdir -p "$tmp/job4"; echo "Review this." > "$tmp/job4/instructions.md"
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job4" "https://github.com/acme/api/pull/7" \
+  "$tmp/bin/gh-gen" 100000 - "$tmp/bin/claude" -p
+grep -q 'lockold\|locknew' "$tmp/job4/diff.annotated" && fail "lock file hunks reach the agent"
+grep -q '^\[Lock or generated file, 2 changed line(s)' "$tmp/job4/diff.annotated" || fail "lock file note"
+grep -q '^diff --git a/src/messages.js' "$tmp/job4/diff.annotated" && grep -q '^\[Machine-written file' "$tmp/job4/diff.annotated" || fail "machine-written file note"
+[ "$(grep -c "$long" "$tmp/job4/diff.annotated")" = "4" ] || fail "prose with long lines stays"
+grep -q '^     2 +TWO$' "$tmp/job4/diff.annotated" || fail "code after skipped files stays"
+grep -q 'locknew' "$tmp/job4/diff.patch" || fail "diff.patch keeps everything for anchoring"
+
+# A follow-up: the earlier review, the changes since and the commented files' current diff.
+rm -rf "$tmp/job5"; mkdir -p "$tmp/job5"; echo "Review this." > "$tmp/job5/instructions.md"
+echo '{"since":"old","threads":[{"id":"p0","path":"a.txt","line":2,"body":"Uppercase?"}]}' > "$tmp/job5/previous.json"
+printf 'a.txt\n' > "$tmp/job5/previous-paths.txt"
+printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -2 +2 @@\n-Two\n+TWO\n' > "$tmp/job5/interdiff.patch"
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job5" "https://github.com/acme/api/pull/7" \
+  "$tmp/bin/gh-gen" 100000 - "$tmp/bin/claude" -p
+grep -q '^<earlier_review>$' "$tmp/prompt-seen.txt" && grep -q '"Uppercase?"' "$tmp/prompt-seen.txt" || fail "earlier review in the prompt"
+grep -q '^## Changes since your earlier review' "$tmp/prompt-seen.txt" || fail "changes since in the prompt"
+grep -q '^## The PR.s current diff of the files your earlier comments are on' "$tmp/prompt-seen.txt" || fail "commented files in the prompt"
+grep -q 'locknew' "$tmp/prompt-seen.txt" && fail "a follow-up does not send files nobody commented on"
+grep -q 'cannot be told apart' "$tmp/prompt-seen.txt" && fail "no rewrite note with a clean interdiff"
+# Rebased: no interdiff, the whole diff and a note.
+rm -f "$tmp/job5/interdiff.patch" "$tmp/job5/code"
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job5" "https://github.com/acme/api/pull/7" \
+  "$tmp/bin/gh-gen" 100000 - "$tmp/bin/claude" -p
+grep -q 'cannot be told apart' "$tmp/prompt-seen.txt" && grep -q '^## Annotated diff' "$tmp/prompt-seen.txt" || fail "rewritten branch: whole diff with a note"
 
 # A missing agent exits 12 without calling gh.
 rm -f "$tmp/job/code"
-sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "u" "$tmp/bin/gh" 100 "no-such-agent" || true
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "u" "$tmp/bin/gh" 100 - "no-such-agent" || true
 [ "$(cat "$tmp/job/code")" = "12" ] || fail "missing agent should exit 12"
 
 # The question worker feeds <name>.prompt to the agent and writes <name>.code last.

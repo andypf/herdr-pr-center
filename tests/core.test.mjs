@@ -159,6 +159,17 @@ test("prompt, schema and claude args", () => {
   assert.deepEqual(args.slice(4), ["--tools", "", "--strict-mcp-config", "--safe-mode", "--model", "opus", "--max-budget-usd", "2"]);
 });
 
+test("the cost limit holds for the diff only, never while the agent reads the repository", () => {
+  const diff = core.normalizeConfig({ review_context: "diff", max_review_cost_usd: 5 });
+  assert.equal(core.claudeArgs(diff)[core.claudeArgs(diff).indexOf("--max-budget-usd") + 1], "5");
+  assert.ok(!core.claudeArgs(core.normalizeConfig({ review_context: "repo" }), core.REVIEW_SCHEMA, "/j/src").includes("--max-budget-usd"));
+  assert.ok(!core.claudeArgs(core.normalizeConfig({ review_context: "repo" })).includes("--max-budget-usd"));
+  // A question about a review that read a checkout has no limit either.
+  assert.ok(!core.claudeArgs(diff, null, "/j/src").includes("--max-budget-usd"));
+  assert.ok(!core.claudeArgs(core.normalizeConfig({ max_review_cost_usd: 0 })).includes("--max-budget-usd"));
+  assert.ok(core.COST_LIMITS.includes(core.DEFAULT_CONFIG.max_review_cost_usd));
+});
+
 test("the tool lockdown cannot be undone by extra args, only by allow_tools", () => {
   const sneaky = core.normalizeConfig({ claude_extra_args: ["--verbose", "--tools", "Bash", "--allowedTools=Read", "--dangerously-skip-permissions", "--fallback-model", "haiku"] });
   const args = core.claudeArgs(sneaky);
@@ -233,6 +244,17 @@ test("OpenCode's events give the text, the cost and errors", () => {
   assert.equal(core.agentCost(JSON.stringify({ type: "result", total_cost_usd: 0.5, result: "x" })), 0.5);
   assert.equal(core.agentText(JSON.stringify({ type: "result", result: "Answer" })), "Answer");
   assert.equal(core.agentText("plain text\n"), "plain text");
+});
+
+test("a failed run says why: Claude's cost and turn limits, its errors, OpenCode's errors", () => {
+  const claude = (o) => JSON.stringify({ type: "result", is_error: true, ...o });
+  assert.deepEqual(core.agentFailure(claude({ subtype: "error_max_budget_usd", total_cost_usd: 2.13, errors: ["Reached maximum budget ($2)"] })), { kind: "budget", cost: 2.13 });
+  assert.deepEqual(core.agentFailure(claude({ subtype: "error_max_turns" })), { kind: "turns", cost: null });
+  assert.equal(core.agentFailure(claude({ subtype: "error_during_execution", errors: ["overloaded"] })).message, "overloaded");
+  const sessionID = "s";
+  assert.equal(core.agentFailure(JSON.stringify({ type: "error", sessionID, error: { data: { message: "no key" } } })).message, "OpenCode: no key");
+  assert.equal(core.agentFailure("plain text"), null);
+  assert.equal(core.agentFailure(JSON.stringify({ type: "result", is_error: false, result: "ok" })), null);
 });
 
 test("a question's prompt carries diff, review, history and the person's instructions", () => {
@@ -369,7 +391,7 @@ test("only_new_since_start folds what was open at start into older, shows later 
 
 test("0.1.0 state with hidden baseline oids becomes older entries without toasts", () => {
   const c = core.DEFAULT_CONFIG;
-  const q = core.effectiveQuery(c).query;
+  const q = core.watchedQuery(c);
   const legacy = { ...core.emptyState(), baseline: { session: "s1", query: q, oids: { "acme/api#7": "aaa", "acme/api#8": "x1" } } };
   const { state, events } = core.reconcile(legacy, [pr(), pr({ key: "acme/api#8", number: 8, headRefOid: "x2" })], 1, c, "s1");
   assert.equal(state.prs["acme/api#7"].older, true);
@@ -487,7 +509,7 @@ test("every string the view and service use exists in both languages", async () 
     for (const m of src.matchAll(/this\.t\[`badge_\$\{b\}`\]/g)) for (const b of ["new", "update", "reviewing", "approvable", "comments", "done"]) used.add(`badge_${b}`);
   }
   // `t` and `s` are also theme colors and sizes in the view; only check names that look like strings.
-  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
+  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|attention|running|finished|error|success|info|focus|mark|card|float|strong_border|accent_fg|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
   for (const key of used) {
     if (themeOrSize.test(key)) continue;
     for (const [lang, table] of Object.entries(LANGUAGES)) assert.ok(key in table, `${lang} is missing "${key}"`);
@@ -587,4 +609,435 @@ test("repository checkboxes: memory, groups, ticking repos and owners", () => {
   assert.ok(s.knownRepos["acme/api"]);
   const { state } = core.reconcile(s, [w], 5, ALL);
   assert.ok(state.knownRepos["acme/web"] && state.knownRepos["acme/api"]);
+});
+
+test("company hosts need the person's consent before code goes to the agent", () => {
+  const c = core.normalizeConfig({ review_hosts: [" GitHub.Example.com "] });
+  assert.deepEqual(c.review_hosts, ["github.example.com"]);
+  assert.ok(core.reviewAllowed(c, "github.com"));
+  assert.ok(core.reviewAllowed(c, "github.example.com"));
+  assert.ok(!core.reviewAllowed(c, "github.other.corp"));
+  assert.ok(!core.reviewAllowed(core.DEFAULT_CONFIG, "github.example.com"));
+  assert.equal(core.agentProvider({ ...c, agent: "claude" }), "Anthropic");
+  assert.equal(core.agentProvider({ ...c, agent: "codex" }), "OpenAI");
+  assert.equal(core.agentProvider({ ...c, agent: "opencode" }), null);
+  assert.deepEqual(core.configWarnings({ ...core.DEFAULT_CONFIG, review_hosts: ["x.corp"] }), []);
+});
+
+test("snippets show the diff lines around a comment, inside its hunk", () => {
+  const index = core.diffIndex(DIFF);
+  const s = core.snippetAt(index, "src/a.js", 2);
+  assert.deepEqual(s.map((l) => [l.n, l.kind, l.text, l.target]), [
+    [1, " ", "one", false], [null, "-", "two", false], [2, "+", "TWO", true], [3, "+", "three", false], [4, " ", "four", false],
+  ]);
+  // The second hunk starts a new block: no lines of the first leak in.
+  assert.ok(core.snippetAt(index, "src/a.js", 11).every((l) => l.n === null || l.n >= 11));
+  assert.deepEqual(core.snippetAt(index, "src/a.js", 99), []);
+  assert.deepEqual(core.snippetAt(index, "nope.js", 2), []);
+  assert.deepEqual(core.snippetAt(null, "src/a.js", 2), []);
+});
+
+test("posting: rejected anchors, pending reviews and approvals pinned to the commit", () => {
+  assert.ok(core.anchorRejected('{"errors":["pull_request_review_thread.line must be part of the diff"]}'));
+  assert.ok(core.anchorRejected("Line could not be resolved"));
+  assert.ok(!core.anchorRejected("gh: Unprocessable Entity (HTTP 422) Can not approve your own pull request"));
+  assert.ok(core.pendingReviewExists("User can only have one pending review per pull request"));
+  const p = core.reviewPayload({ event: "APPROVE", body: "", comments: [], commitId: "abc" });
+  assert.deepEqual(p, { event: "APPROVE", body: "", commit_id: "abc" });
+});
+
+test("job folders are only removed inside the jobs folder", () => {
+  assert.ok(core.insideDir("/d/jobs/a-1", "/d/jobs"));
+  assert.ok(core.insideDir("/d/jobs/a-1", "/d/jobs/"));
+  assert.ok(!core.insideDir("/d/jobs", "/d/jobs"));
+  assert.ok(!core.insideDir("/d/jobs/../state.json", "/d/jobs"));
+  assert.ok(!core.insideDir("/d/jobs/a/../../x", "/d/jobs"));
+  assert.ok(!core.insideDir("/d/jobsx/a", "/d/jobs"));
+  assert.ok(!core.insideDir(null, "/d/jobs"));
+});
+
+test("text on filled colors stays readable in light and dark themes", () => {
+  assert.equal(core.readableOn("#a6e3a1"), "#0d0f12");
+  assert.equal(core.readableOn("#1a7f37"), "#ffffff");
+  assert.equal(core.readableOn("#1a7f37cc"), "#ffffff");
+  assert.equal(core.readableOn(undefined), "#0d0f12");
+});
+
+test("every prompt forbids reading files and secrets, also with the person's own prompt and instructions", () => {
+  const c = core.normalizeConfig({ review_instructions: "Be brief." });
+  const entry = { pr: { url: "https://github.com/acme/api/pull/7" }, review: { approvable: true, inline_comments: [] }, chat: [] };
+  for (const p of [core.buildPrompt(c, "My own prompt."), core.buildPrompt(core.DEFAULT_CONFIG, null),
+    core.chatPrompt(c, { entry, metadata: "{}", diff: "", question: "Why?" })]) {
+    assert.match(p, /Do not read files, run commands or use tools/);
+    assert.match(p, /Never open \.env files/);
+  }
+  assert.match(core.buildPrompt(c, null), /set "approvable" to false/);
+  assert.doesNotMatch(core.chatPrompt(c, { entry, metadata: "{}", diff: "", question: "Why?" }), /approvable" to false/);
+});
+
+test("review context: diff by default, a read-only checkout for each agent", async () => {
+  assert.equal(core.DEFAULT_CONFIG.review_context, "diff");
+  assert.equal(core.normalizeConfig({ review_context: "everything" }).review_context, "diff");
+  assert.equal(core.normalizeConfig({ review_context: "repo" }).review_context, "repo");
+  assert.ok(core.configWarnings({ review_context: "x" }).some((w) => /review_context/.test(w)));
+  assert.equal(core.cloneUrl("https://github.example.com/acme/api/pull/7/files"), "https://github.example.com/acme/api");
+  assert.equal(core.cloneUrl("nope"), null);
+
+  // Claude: Read, Grep and Glob, the checkout as its one extra folder, secrets denied.
+  const args = core.claudeArgs(core.DEFAULT_CONFIG, core.REVIEW_SCHEMA, "/j/src");
+  assert.equal(args[args.indexOf("--tools") + 1], "Read,Grep,Glob");
+  assert.equal(args[args.indexOf("--add-dir") + 1], "/j/src");
+  assert.ok(args.includes("--safe-mode") && args.includes("--strict-mcp-config"));
+  const deny = JSON.parse(args[args.indexOf("--settings") + 1]).permissions.deny;
+  assert.ok(deny.includes("Read(**/.env)") && deny.includes("Read(**/.env.*)") && deny.includes("Read(**/id_rsa*)"));
+  // Extra args still cannot widen it.
+  const sneaky = core.claudeArgs(core.normalizeConfig({ claude_extra_args: ["--add-dir", "/", "--tools", "Bash"] }), null, "/j/src");
+  assert.equal(sneaky.filter((a) => a === "--add-dir").length, 1);
+  assert.ok(!sneaky.includes("Bash") && !sneaky.includes("/"));
+  // Without a checkout: no tools, as before.
+  assert.deepEqual(core.claudeArgs(core.DEFAULT_CONFIG, null).slice(2, 6), ["--tools", "", "--strict-mcp-config", "--safe-mode"]);
+  assert.deepEqual(core.agentArgv(core.DEFAULT_CONFIG, "/j/s.json", core.REVIEW_SCHEMA, "/j/src").slice(0, 2), ["claude", "-p"]);
+
+  // OpenCode: deny everything first, then reading the checkout; secrets denied after (last wins).
+  const p = core.opencodeConfig("/j/src").agents[core.OPENCODE_AGENT].permissions;
+  assert.deepEqual(p[0], { action: "*", resource: "*", effect: "deny" });
+  assert.ok(p.some((r) => r.action === "read" && r.resource === "src/**" && r.effect === "allow"));
+  assert.ok(p.findIndex((r) => r.resource === "**/.env" && r.effect === "deny") > p.findIndex((r) => r.resource === "src/**"));
+  assert.ok(!p.some((r) => ["bash", "shell", "webfetch", "edit"].includes(r.action) && r.effect === "allow"));
+  assert.deepEqual(core.opencodeConfig().agents[core.OPENCODE_AGENT].permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+
+  // Prompts: where to read and what never; diff-only keeps "read no files".
+  const repo = core.buildPrompt(core.DEFAULT_CONFIG, null, "/j/src");
+  assert.match(repo, /checked out, read-only, in \/j\/src/);
+  assert.match(repo, /Read\nnothing outside \/j\/src/);
+  assert.match(repo, /Never open \.env files/);
+  assert.doesNotMatch(repo, /Do not read files/);
+  assert.match(core.buildPrompt(core.DEFAULT_CONFIG, null), /Do not read files/);
+  const entry = { pr: { url: "u" }, review: { inline_comments: [] }, chat: [] };
+  assert.match(core.chatPrompt(core.DEFAULT_CONFIG, { entry, question: "?", checkout: "/j/src" }), /in \/j\/src/);
+
+  // The worker deletes exactly the files core.js names.
+  const fs = await import("node:fs");
+  const worker = fs.readFileSync(new URL("../mods/pr-center/bin/review-worker.sh", import.meta.url), "utf8");
+  const named = [...worker.matchAll(/-iname '([^']+)'/g)].map((m) => m[1]).sort();
+  assert.doesNotMatch(worker, / -name '/, "secret names match case-insensitively");
+  assert.deepEqual(named, [...core.SECRET_FILES].sort());
+});
+
+test("the rich search carries requests, reviews, CI, labels and bots; the basic one still parses", () => {
+  const node = { number: 7, title: "Fix", url: "https://github.com/acme/api/pull/7", headRefOid: "a", isDraft: false, updatedAt: "t", createdAt: "2026-12-01T09:00:00Z",
+    author: { __typename: "Bot", login: "renovate" }, repository: { nameWithOwner: "acme/api" }, reviewDecision: "REVIEW_REQUIRED",
+    labels: { nodes: [{ name: "security" }] },
+    reviewRequests: { nodes: [{ asCodeOwner: true, requestedReviewer: { __typename: "Team", slug: "core" } }, { asCodeOwner: false, requestedReviewer: { __typename: "User", login: "me" } }] },
+    latestReviews: { nodes: [{ state: "APPROVED", author: { login: "ann" } }] },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] },
+    timelineItems: { nodes: [{ createdAt: "2026-12-02T10:00:00Z", requestedReviewer: { __typename: "User", login: "me" } }, { createdAt: "2026-12-01T10:00:00Z", requestedReviewer: { __typename: "Team", slug: "core" } }] } };
+  const [pr] = core.parseSearch(JSON.stringify({ data: { search: { nodes: [node] } } }));
+  assert.equal(pr.authorType, "bot");
+  assert.deepEqual(pr.labels, ["security"]);
+  assert.equal(pr.ci, "FAILURE");
+  assert.deepEqual(pr.requests, [{ type: "team", name: "core", codeOwner: true, at: "2026-12-01T10:00:00Z" }, { type: "user", name: "me", codeOwner: false, at: "2026-12-02T10:00:00Z" }]);
+  assert.deepEqual(pr.reviews, [{ author: "ann", state: "APPROVED", at: null, oid: null }]);
+  const { author, ...basic } = node;
+  for (const k of ["labels", "reviewRequests", "latestReviews", "commits", "timelineItems", "reviewDecision"]) delete basic[k];
+  const [old] = core.parseSearch(JSON.stringify({ data: { search: { nodes: [{ ...basic, author: { login: "x" } }] } } }));
+  assert.equal(old.requests, undefined);
+  assert.ok(core.searchArgs(core.DEFAULT_CONFIG).some((a) => a.includes("reviewRequests")));
+  assert.ok(!core.searchArgs(core.DEFAULT_CONFIG, "h", false, false).some((a) => a.includes("reviewRequests")));
+  assert.ok(core.schemaRejected("Field 'latestReviews' doesn't exist on type 'PullRequest'"));
+  assert.ok(!core.schemaRejected("HTTP 401: Bad credentials"));
+});
+
+test("working time skips weekends", () => {
+  const fri = new Date(2026, 11, 11, 12).getTime(), mon = new Date(2026, 11, 14, 12).getTime();
+  assert.equal(core.workingMs(fri, mon), 24 * 3600000);
+  assert.equal(core.workingMs(mon, fri), 0);
+});
+
+test("urgency: what needs you, what is next, what can wait", () => {
+  const now = new Date(2026, 11, 14, 12).getTime();
+  const hours = (h) => new Date(now - h * 3600000).toISOString();
+  const cfg = core.DEFAULT_CONFIG;
+  const at = (pr, extra = {}) => core.priorityOf({ key: "k", status: STATUS.NEW_OR_UPDATED, pr: { number: 1, repo: "a/b", author: "ann", additions: 10, deletions: 0, ...pr }, ...extra }, { me: "me", now, config: cfg });
+  const meReq = (h) => [{ type: "user", name: "me", codeOwner: false, at: hours(h) }];
+  const teamReq = (h) => [{ type: "team", name: "core", codeOwner: false, at: hours(h) }];
+  const review = { approvable: true, inline_comments: [{ id: "c0" }, { id: "c1" }], selected: { c0: true, c1: true }, stale: false };
+
+  // Needs you
+  assert.equal(at({ requests: meReq(1) }, { status: STATUS.READY_CHANGES_NEEDED, review }).reason, "post");
+  assert.equal(at({ requests: meReq(1) }, { status: STATUS.READY_CHANGES_NEEDED, review }).detail, 2);
+  assert.equal(at({ requests: meReq(1) }, { status: STATUS.READY_APPROVABLE, review }).reason, "approve");
+  assert.equal(at({ requests: meReq(1) }, { done: { action: "commented" } }).reason, "rereview");
+  assert.equal(at({ requests: meReq(1), reviews: [{ author: "me", state: "CHANGES_REQUESTED" }] }).reason, "rereview");
+  assert.deepEqual([at({ requests: teamReq(1), labels: ["Security"] }).lane, at({ requests: teamReq(1), labels: ["Security"] }).reason], ["now", "label"]);
+  assert.equal(at({ requests: teamReq(1), baseRefName: "release/2.4" }).reason, "release");
+  assert.equal(at({ requests: meReq(80) }).reason, "overdue", "Friday 4:00 to Monday 12:00: 32 working hours");
+  assert.equal(at({ requests: meReq(30) }).reason, "asked_you", "over the weekend: 12 working hours");
+  assert.equal(at({ requests: meReq(2), reviews: [{ author: "bob", state: "APPROVED" }] }).reason, "approved_by_others");
+  // Up next
+  assert.deepEqual([at({ requests: meReq(2) }).lane, at({ requests: meReq(2) }).reason], ["next", "asked_you"]);
+  assert.deepEqual([at({ requests: teamReq(30) }).lane, at({ requests: teamReq(30) }).reason], ["next", "team"], "a team request is not overdue for you");
+  assert.equal(at({ requests: [{ type: "team", name: "core", codeOwner: true, at: hours(2) }] }).reason, "code_owner");
+  assert.deepEqual([at({ authorType: "bot", labels: ["security"], requests: teamReq(1) }).lane, at({ authorType: "bot", labels: ["security"] }).reason], ["next", "label"]);
+  // Later
+  assert.equal(at({ requests: teamReq(1), reviews: [{ author: "bob", state: "COMMENTED" }] }).reason, "team_reviewed");
+  assert.equal(at({ authorType: "bot", requests: teamReq(1) }).reason, "bot");
+  assert.equal(at({ author: "renovate", requests: teamReq(1) }).reason, "bot", "bot_authors counts too");
+  assert.equal(at({ requests: meReq(1), isDraft: true }).reason, "draft");
+  assert.equal(at({ requests: meReq(1), ci: "FAILURE" }).reason, "ci_failing");
+  assert.equal(at({ requests: meReq(1), reviewDecision: "APPROVED" }).reason, "approved");
+  assert.equal(at({ requests: meReq(24 * 40) }).reason, "stale");
+  // An agent review never posted is no re-review; a stale one ranks like the PR itself.
+  assert.equal(at({ authorType: "bot", requests: teamReq(1) }, { review: { ...review, stale: true } }).reason, "bot");
+  // Running and done
+  assert.equal(at({ requests: meReq(2) }, { status: STATUS.REVIEWING }).reason, "reviewing");
+  assert.equal(at({}, { status: STATUS.DONE }).lane, "done");
+  // Without the rich fields (an older GitHub Enterprise): asked of a team, waiting since first seen.
+  const plain = at({}, { firstSeenAt: now - 3600000 });
+  assert.equal(plain.lane, "next");
+  assert.equal(plain.waited, 3600000);
+  assert.equal(core.sizeOf({ additions: 300, deletions: 300 }), "L");
+});
+
+test("lanes sort by what to do first, bots bundled, and count for the Dock", () => {
+  const now = Date.now();
+  const mk = (key, pr, extra = {}) => [key, { key, status: STATUS.NEW_OR_UPDATED, pr: { key, number: 1, repo: "a/b", author: "ann", url: "https://github.com/a/b/pull/1", ...pr }, ...extra }];
+  const req = (h) => [{ type: "user", name: "me", codeOwner: false, at: new Date(now - h * 3600000).toISOString() }];
+  const state = { ...core.emptyState(), prs: Object.fromEntries([
+    mk("old", { requests: req(10) }), mk("new", { requests: req(1) }),
+    mk("bot", { authorType: "bot", requests: req(1) }),
+    mk("post", { requests: req(1) }, { status: STATUS.READY_APPROVABLE, review: { approvable: true, inline_comments: [], selected: {} } }),
+    mk("late", { requests: req(24 * 6) }),
+  ]) };
+  const l = core.laneEntries(state, { me: "me", now });
+  assert.deepEqual(l.now.map((e) => e.key), ["post", "late"]);
+  assert.deepEqual(l.next.map((e) => e.key), ["old", "new"], "oldest first");
+  assert.deepEqual(l.bots.map((e) => e.key), ["bot"]);
+  assert.equal(core.laneCounts(state, { me: "me", now }).now, 2);
+});
+
+test("a draft's repository joins the repository list, the draft itself stays hidden", () => {
+  const node = (n, repo, isDraft) => ({ number: n, title: "t", url: `https://github.com/${repo}/pull/${n}`, headRefOid: "a", isDraft, updatedAt: "t", author: { login: "x" }, repository: { nameWithOwner: repo } });
+  const stdout = JSON.stringify({ data: { search: { nodes: [node(1, "acme/api", false), node(2, "cobalt/aurora", true)] } } });
+  const { prs, seen } = core.searchResults(stdout, core.DEFAULT_CONFIG);
+  assert.deepEqual(prs.map((p) => p.repo), ["acme/api"]);
+  assert.deepEqual(seen.map((p) => p.repo), ["acme/api", "cobalt/aurora"]);
+  const { state } = core.reconcile(core.emptyState(), prs, 1000, ALL, null, { seen });
+  assert.ok(state.knownRepos["cobalt/aurora"], "the draft's repo is remembered");
+  assert.ok(!Object.keys(state.prs).some((k) => k.includes("aurora")), "the draft is not listed");
+  assert.ok(core.repoTree(state.knownRepos, core.DEFAULT_CONFIG, prs, 1000).some((g) => g.owner === "cobalt" && g.repos[0].name === "aurora"));
+  // Ignored repos are not learned from the search.
+  const ignored = core.searchResults(stdout, core.normalizeConfig({ ignore_repos: ["cobalt/*"] }));
+  assert.ok(!ignored.seen.some((p) => p.repo === "cobalt/aurora"));
+});
+
+test("GitHub's HTML becomes Markdown, <details> foldable blocks; code stays as it is", () => {
+  const body = [
+    "Intro <b>bold</b><br>next line, List<T> stays",
+    "",
+    "<details>",
+    "<summary><b>Release notes</b></summary>",
+    "",
+    "  <p>Fixed <a href=\"https://x.test/1\">#1</a> <img src=\"https://x/i.png\" alt=\"badge\"></p>",
+    "<details open><summary>Inner</summary>deep</details>",
+    "</details>",
+    "",
+    "> [!WARNING]",
+    "> careful",
+    "",
+    "<!-- renovate-debug: abc -->",
+    "```html",
+    "<details>raw</details>",
+    "```",
+    "and `<br>` inline",
+  ].join("\n");
+  const blocks = core.richText(body);
+  assert.equal(blocks.length, 3);
+  assert.match(blocks[0].text, /^Intro \*\*bold\*\*  \nnext line, List<T> stays$/);
+  assert.equal(blocks[1].kind, "details");
+  assert.equal(blocks[1].summary, "**Release notes**");
+  assert.equal(blocks[1].open, false);
+  assert.match(blocks[1].body[0].text, /^Fixed \[#1\]\(https:\/\/x\.test\/1\) \[badge\]\(https:\/\/x\/i\.png\)$/, "no indented code block from the <p>'s indentation");
+  assert.deepEqual([blocks[1].body[1].kind, blocks[1].body[1].summary, blocks[1].body[1].open, blocks[1].body[1].body[0].text], ["details", "Inner", true, "deep"]);
+  assert.match(blocks[2].text, /^> \*\*⚠ Warning\*\*\n> careful/);
+  assert.doesNotMatch(blocks[2].text, /renovate-debug/);
+  assert.match(blocks[2].text, /```html\n<details>raw<\/details>\n```/);
+  assert.match(blocks[2].text, /`<br>` inline$/);
+  assert.match(core.markdownOf(body), /\*\*▸ \*\*Release notes\*\*\*\*/);
+  // Links only to the web, and unclosed details still show their text.
+  assert.equal(core.markdownOf('<a href="javascript:alert(1)">x</a>'), "x");
+  assert.equal(core.markdownOf("<details><summary>S</summary>open end"), "S\n\nopen end");
+  assert.deepEqual(core.richText(""), []);
+});
+
+test("suggestions: parsed, posted as GitHub suggestions on anchored lines, as code when folded", () => {
+  const r = core.normalizeReview({ approvable: false, summary: "", overall_comment: "", inline_comments: [
+    { path: "a.js", line: 2, body: "Use const", severity: "minor", suggestion: "```js\nconst x = 1;\n```" },
+    { path: "a.js", line: 9, body: "Off", severity: "nit", suggestion: "y" },
+    { path: "a.js", line: 2, body: "None", severity: "nit", suggestion: null },
+  ] });
+  assert.equal(r.inline_comments[0].suggestion, "const x = 1;");
+  assert.equal(r.inline_comments[2].suggestion, null);
+  const diff = "diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1,1 +1,2 @@\n one\n+let x = 1;\n";
+  const anchored = core.anchorComments(r, diff);
+  const payload = core.reviewPayload({ event: "REQUEST_CHANGES", body: "B", comments: anchored.inline_comments.slice(0, 2), commitId: "abc" }, core.DEFAULT_CONFIG);
+  assert.equal(payload.event, "REQUEST_CHANGES");
+  assert.equal(payload.comments[0].body, "**Minor:** Use const\n\n```suggestion\nconst x = 1;\n```");
+  assert.doesNotMatch(payload.body, /```suggestion/, "a folded comment's suggestion is no suggestion block");
+  assert.match(payload.body, /a\.js:9`: \*\*Nit:\*\* Off\n\n  ```\n  y\n  ```/);
+  // A pending review (finished on GitHub) has no event.
+  const draft = core.reviewPayload({ event: core.REVIEW_EVENTS.draft, body: "B", comments: [], commitId: "abc" });
+  assert.ok(!("event" in draft));
+  assert.deepEqual(Object.keys(core.REVIEW_EVENTS).sort(), ["approve", "comment", "draft", "request_changes"]);
+  // The schema asks for it, required with null (Codex's strict schemas need every key).
+  for (const schema of [core.REVIEW_SCHEMA.properties.inline_comments.items, core.CHAT_SCHEMA.properties.new_comments.items]) {
+    assert.ok(schema.required.includes("suggestion"));
+    assert.deepEqual(schema.properties.suggestion.type, ["string", "null"]);
+  }
+});
+
+test("the tags around the PR's content carry a random suffix the PR cannot close", () => {
+  const b = core.newBoundary();
+  assert.match(b, /^[a-z0-9]{12}$/);
+  assert.notEqual(b, core.newBoundary());
+  const p = core.buildPrompt(core.DEFAULT_CONFIG, null, null, b);
+  assert.ok(p.includes(`<pr_metadata_${b}>`) && p.includes(`<diff_${b}>`) && p.includes(`suffix ${b}`));
+  const entry = { pr: { url: "u" }, review: { inline_comments: [] }, chat: [] };
+  const chat = core.chatPrompt(core.DEFAULT_CONFIG, { entry, metadata: "{}", diff: "d", question: "?", boundary: b });
+  assert.match(chat, new RegExp(`<diff_${b}>\\nd\\n</diff_${b}>`));
+  assert.match(core.buildPrompt(core.DEFAULT_CONFIG, null), /<pr_metadata> and <diff>/, "without one, the plain tags");
+});
+
+test("providers for the consent question, and rate limits", () => {
+  assert.equal(core.agentProvider(core.normalizeConfig({ agent: "opencode", opencode_model: "anthropic/claude-sonnet-4" })), "Anthropic");
+  assert.equal(core.agentProvider(core.normalizeConfig({ agent: "opencode", opencode_model: "acme-llm/x" })), "acme-llm");
+  assert.equal(core.agentProvider(core.normalizeConfig({ agent: "opencode" })), null);
+  assert.equal(core.agentProvider(core.DEFAULT_CONFIG), "Anthropic");
+  assert.ok(core.rateLimited("API rate limit exceeded for user"));
+  assert.ok(core.rateLimited("You have exceeded a secondary rate limit"));
+  assert.ok(!core.rateLimited("Bad credentials"));
+  assert.ok(!core.rateLimited(undefined));
+});
+
+test("text on fills picks the theme's own dark or light text", () => {
+  assert.equal(core.readableOn("#f0705f", "#17191d", "#eeeeef"), "#17191d");
+  assert.equal(core.readableOn("#1a3a6b", "#17191d", "#eeeeef"), "#eeeeef");
+  assert.equal(core.luminance("nope"), null);
+});
+
+test("follow-ups: PRs you reviewed come back with commits after your review", () => {
+  const mine = (state, oid) => [{ author: "Me", state, at: "2026-12-10T10:00:00Z", oid }];
+  const prs = [
+    pr({ key: "a#1", headRefOid: "new", reviews: mine("COMMENTED", "old") }),
+    pr({ key: "a#2", headRefOid: "same", reviews: mine("CHANGES_REQUESTED", "same") }),
+    pr({ key: "a#3", headRefOid: "new", reviews: mine("APPROVED", "old") }),
+    pr({ key: "a#4", headRefOid: "new", reviews: [{ author: "bob", state: "COMMENTED", oid: "old" }] }),
+  ];
+  const found = core.followUps(prs, "me");
+  assert.deepEqual(found.map((p) => p.key), ["a#1"], "new commits after a comment; not when nothing is new, approved, or not yours");
+  assert.deepEqual(found[0].followup, { oid: "old", at: "2026-12-10T10:00:00Z", state: "COMMENTED" });
+  assert.deepEqual(core.followUps(prs, null), []);
+  // A request wins over a follow-up of the same PR.
+  assert.deepEqual(core.withFollowUps([pr({ key: "a#1" })], found).map((p) => [p.key, Boolean(p.followup)]), [["a#1", false]]);
+  assert.match(core.watchedQuery(core.DEFAULT_CONFIG), /review-requested:@me .* \+ .*reviewed-by:@me/);
+  assert.doesNotMatch(core.watchedQuery(core.normalizeConfig({ followup_query: "", comment_followup_query: "" })), /reviewed-by|commenter/);
+  assert.deepEqual(core.followupQueries(core.normalizeConfig({ comment_followup_query: "" })), [core.DEFAULT_CONFIG.followup_query]);
+  // Only commented, no review: back when the head commit came after your last comment.
+  const talk = (at, pushed) => pr({ key: "a#5", headCommittedAt: pushed, comments: [{ author: "me", at }, { author: "ann", at: "2026-12-13T00:00:00Z" }] });
+  assert.deepEqual(core.followUps([talk("2026-12-12T10:00:00Z", "2026-12-13T10:00:00Z")], "me")[0].followup, { oid: null, at: "2026-12-12T10:00:00.000Z", state: "COMMENTED" });
+  assert.deepEqual(core.followUps([talk("2026-12-13T10:00:00Z", "2026-12-12T10:00:00Z")], "me"), [], "no commits after your comment");
+  assert.ok(core.searchArgs(core.DEFAULT_CONFIG, "github.com", false, true, core.DEFAULT_CONFIG.followup_query).some((a) => a.includes("reviewed-by:@me")));
+
+  // Lanes: needs you, a bot's later; asked again it is a re-review; waiting since the push.
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  const at = (p) => core.priorityOf({ key: "k", status: STATUS.NEW_OR_UPDATED, pr: { number: 1, repo: "a/b", author: "ann", ...p } }, { me: "me", now });
+  const follow = { followup: { oid: "old", at: "2026-12-10T10:00:00Z" }, headCommittedAt: "2026-12-14T11:00:00Z" };
+  assert.deepEqual([at(follow).lane, at(follow).reason], ["now", "followup"]);
+  assert.equal(at(follow).waited, 3600000);
+  assert.deepEqual([at({ ...follow, author: "renovate" }).lane, at({ ...follow, author: "renovate" }).reason], ["later", "followup"]);
+  assert.equal(at({ ...follow, requests: [{ type: "user", name: "me", at: "2026-12-14T11:30:00Z" }], reviews: [{ author: "me", state: "COMMENTED" }] }).reason, "rereview");
+
+  // A posted review whose PR left the requests comes back as updated, with its review stale.
+  const done = { ...core.emptyState(), prs: { "a#1": { key: "a#1", pr: pr({ key: "a#1", headRefOid: "old" }), status: STATUS.DONE,
+    done: { action: "commented", at: now, oid: "old" }, review: { oid: "old", inline_comments: [] } } } };
+  const { state, events } = core.reconcile(done, found, now, ALL);
+  assert.equal(state.prs["a#1"].status, STATUS.NEW_OR_UPDATED);
+  assert.equal(state.prs["a#1"].review.stale, true);
+  assert.deepEqual(events, [{ type: "updated", key: "a#1" }]);
+  // A follow-up whose search failed stays; one that went quiet goes.
+  const listed = core.reconcile(core.emptyState(), found, now, ALL).state;
+  assert.ok(core.reconcile(listed, [], now, ALL, null, { hosts: ["github.com"], followupFailed: ["github.com"] }).state.prs["a#1"]);
+  assert.ok(!core.reconcile(listed, [], now, ALL, null, { hosts: ["github.com"] }).state.prs["a#1"]);
+});
+
+test("follow-up reviews: your earlier review, a prompt of its own, a verdict per comment", () => {
+  const answer = (over = {}) => JSON.stringify({ data: { repository: { pullRequest: {
+    headRefOid: "head",
+    reviews: { nodes: [
+      { state: "COMMENTED", body: "Looks close.", submittedAt: "2026-12-10T10:00:00Z", author: { login: "Me" }, commit: { oid: "old" } },
+      { state: "COMMENTED", body: "", submittedAt: "2026-12-11T10:00:00Z", author: { login: "bob" }, commit: { oid: "mid" } },
+    ] },
+    reviewThreads: { nodes: [
+      { isResolved: true, isOutdated: false, path: "src/a.ts", line: 12, originalLine: 10,
+        comments: { nodes: [{ body: "Check for null here.", url: "https://x/1", author: { login: "me" } }, { body: "Done!", createdAt: "t", author: { login: "ann" } }] } },
+      { isResolved: false, isOutdated: true, path: "src/b.ts", line: null, originalLine: 7,
+        comments: { nodes: [{ body: "Rename this.", url: "https://x/2", author: { login: "me" } }] } },
+      { isResolved: false, isOutdated: false, path: "src/c.ts", line: 3, comments: { nodes: [{ body: "Not mine", author: { login: "bob" } }] } },
+    ] },
+    ...over,
+  } } } });
+  const prev = core.previousReview(answer(), "me");
+  assert.equal(prev.since, "old");
+  assert.deepEqual(prev.threads.map((t) => [t.id, t.path, t.line, t.resolved, t.outdated]), [["p0", "src/a.ts", 12, true, false], ["p1", "src/b.ts", 7, false, true]]);
+  assert.deepEqual(prev.threads[0].replies, [{ author: "ann", body: "Done!", at: "t" }]);
+  assert.deepEqual(prev.reviews.map((r) => r.body), ["Looks close."]);
+  assert.equal(core.previousReview(answer({ headRefOid: "old" }), "me"), null, "nothing new since your review");
+  assert.equal(core.previousReview(answer(), "carol"), null, "never reviewed");
+  assert.ok(core.previousArgs(pr({ repo: "acme/api", number: 7 })).includes("owner=acme"));
+
+  // The prompt: its own task, the earlier review marked untrusted, the schema with verdicts.
+  const c = core.normalizeConfig({ agent: "opencode" });
+  const text = core.buildPrompt(c, "Custom prompt", null, "b0undary", true);
+  assert.match(text, /FOLLOW-UP review/);
+  assert.doesNotMatch(text, /Custom prompt/);
+  assert.match(text, /<earlier_review_b0undary> \(the replies in it\)/);
+  assert.match(text, /"previous_comments"/);
+  assert.ok(core.FOLLOWUP_SCHEMA.required.includes("previous_comments"));
+  assert.doesNotMatch(core.buildPrompt(c, null, null, "b0undary"), /earlier_review/);
+
+  // Verdicts: cleaned up, merged into the threads; one the agent skipped counts as not addressed.
+  const review = core.normalizeReview({ approvable: false, summary: "s", overall_comment: "o", inline_comments: [],
+    previous_comments: [{ id: "p0", status: "addressed", note: "Null is checked now." }, { id: "p9", status: "weird", note: "" }] });
+  assert.deepEqual(review.previous_comments[1], { id: "p9", status: "not_addressed", note: "" });
+  const merged = core.mergePrevious(prev, review.previous_comments);
+  assert.deepEqual(merged.map((t) => [t.id, t.status, t.note]), [["p0", "addressed", "Null is checked now."], ["p1", "not_addressed", ""]]);
+  assert.equal(core.normalizeReview({ approvable: true, summary: "", overall_comment: "", inline_comments: [] }).previous_comments, undefined);
+});
+
+test("closed PRs you wrote, reviewed or commented on: one query, one item each, kept 24 h", () => {
+  const args = core.closedArgs("github.com", Date.parse("2026-12-14T10:00:00.123Z"));
+  assert.ok(args.includes("a=is:pr is:closed author:@me archived:false closed:>=2026-12-14T10:00:00Z"));
+  assert.ok(args.some((a) => a.startsWith("c=") && a.includes("commenter:@me -author:@me -reviewed-by:@me")));
+  const node = (number, over = {}) => ({ number, title: `PR ${number}`, url: `https://github.com/acme/api/pull/${number}`, merged: true,
+    closedAt: "2026-12-14T11:00:00Z", author: { __typename: "User", login: "ann" }, mergedBy: { login: "bob" }, repository: { nameWithOwner: "acme/api" }, ...over });
+  const out = JSON.stringify({ data: {
+    authored: { nodes: [node(1, { author: { __typename: "User", login: "me" } })] },
+    reviewed: { nodes: [node(1), node(2, { merged: false, mergedBy: null }), node(3, { author: { __typename: "Bot", login: "renovate" } })] },
+    commented: { nodes: [node(4, { repository: { nameWithOwner: "acme/ignored" } }), node(5)] },
+  } });
+  const items = core.closedResults(out, core.normalizeConfig({ ignore_repos: ["acme/ignored"] }));
+  assert.deepEqual(items.map((c) => [c.number, c.why, c.merged, c.bot]), [[1, "authored", true, false], [2, "reviewed", false, false], [3, "reviewed", true, true], [5, "commented", true, false]]);
+  assert.equal(items[0].by, "bob");
+
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  const first = core.mergeClosed({}, items, now);
+  assert.equal(first.fresh.length, 4);
+  const again = core.mergeClosed(first.closed, items.slice(0, 2), now);
+  assert.deepEqual(again.fresh, [], "known ones do not toast again");
+  assert.equal(Object.keys(again.closed).length, 4);
+  assert.deepEqual(Object.keys(core.mergeClosed(first.closed, [], now + 25 * 3600000).closed), [], "gone after a day");
+  // Saved and loaded with the state.
+  const loaded = core.normalizeState({ ...core.emptyState(), closed: first.closed, closedCheckedAt: now });
+  assert.equal(Object.keys(loaded.closed).length, 4);
+  assert.equal(loaded.closedCheckedAt, now);
 });

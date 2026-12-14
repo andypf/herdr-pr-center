@@ -38,7 +38,8 @@ done
 
 [ -d "$app_home" ] || { echo "Herdr app home not found at $app_home (start Herdr once, or set HERDR_APP_HOME)" >&2; exit 1; }
 command -v gh > /dev/null || echo "warning: gh (GitHub CLI) is not on PATH: https://cli.github.com" >&2
-command -v claude > /dev/null || echo "warning: claude (Claude Code CLI) is not on PATH: https://claude.com/claude-code" >&2
+command -v claude > /dev/null || command -v codex > /dev/null || command -v opencode > /dev/null ||
+  echo "warning: no review agent on PATH (claude, codex or opencode): https://claude.com/claude-code" >&2
 
 sync() {
   # Herdr writes its own helper files (jsconfig.json, *.d.ts) into mod folders; leave them be.

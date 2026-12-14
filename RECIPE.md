@@ -15,47 +15,134 @@ CLI. Collapsed, the sidebar is a slim rail of counters.
 English by default (`ui_language: "de"` switches the UI to German). Text sizes derive from
 Herdr's `ui_font_size` (13 px by default) plus the panel's own offset (`font_size_offset`, A−/A+,
 −4..+10): page titles base+3 (16 px), body base (13), text base−0.5, meta base−1.5 (11.5), badges
-base−2.5 (10.5), rail labels base−3.5. The header does not scale.
+base−2.5 (10.5), rail labels base−3.5. The header does not scale (its titles follow Herdr's UI
+font, not the offset).
+
+Every color comes from Herdr's `theme()` (the layout's look, Settings > Look and its color
+overrides, light or dark), mapped once to roles in `palette()` in main.js: *attention* =
+`blocked` (waits on you), *running* = `working`, *finished* = `done`, *error* = `ansi1`, *success*
+= `ansi2`, *info* = `ansi4`, *focus* = `ring` (keyboard focus on fields and comment cards),
+*mark* = `selection` (the commented diff line), *card* = `raised`, *float* = `popover` (the key
+help), *strong border* = `input`. Text on a filled color is the theme's own `background` or
+`foreground`, whichever contrasts more. Fonts: Herdr's UI font, and the terminal font
+(`settings().font_family`) for paths, diffs and keys.
 
 - **Expanded (560 px by default, right edge of the layout):** a card in theme `surface`, 12 px
   radius, 1 px `border` (props `bare: true` drops the card look).
-  - **Header**, 42 px, `chrome` background, 1 px bottom `border`: "PR Center" 13.5 px semibold,
-    an `accent` pill with the number of PRs that need you, then on the right `A−` `A+` text
-    buttons, a 1×16 px divider, and 26 px icon buttons with 15 px SVG icons: settings gear,
-    refresh arrows (a spinning ring, `spinner.svg` with `.spin(900)`, while polling) and `»`
-    collapse. Icons are `muted`, turning `foreground` on a `hover` background; the gear sits on
-    `selected` while the settings page is open.
-  - **Status line**, small `dim` text: "updated just now" / "updated 3m ago" (minutes, so it
-    redraws once a minute), then "2 GitHub accounts · all repos · 2 ignored · 30 older below"
-    (click: settings page). A host whose search failed: "⚠ github.example.com: HTTP 401 …" in
-    `blocked`; all hosts failing: the error in `ansi1`; "⚠ 2 problems in config.json: …" in
-    `blocked`; notices after posting (success `ansi2`, error `ansi1`) for 12 s.
+  - **Header**, 42 px, `chrome` background, 1 px bottom `border`. On the list: "PR Center" (UI
+    font + 0.5, semibold) and a `blocked` pill with the number of PRs under *Needs you*. On the
+    detail page: a back button named after where it leads, `‹ PRs` (goes back like Esc), 28 px
+    high, 84 to 200 px wide (content centred, the label truncates), radius 7: navigation, so it
+    carries the accent and stands apart from the grey cards below: an 18 % `accent` fill, a 55 %
+    `accent` border, semibold `accent` label and `chevron-left.svg`; hover 28 % and a full
+    `accent` border. Then `repo#n` as the semibold title beside it, and right after it the
+    review's state as a pill (fully rounded, 12 % tint, 33 % border), since the header never
+    scrolls: "⟳ Reviewing…" (`working`, `spinner.svg`), "⟳ Posting…" (`ansi4`), "✓ Approvable"
+    (`ansi2`), "✎ 3 comments" (`blocked`), "✗ Review failed" (`ansi1`), "✓ Approved" (`done`). On the settings page `‹ PRs`
+    (or `‹ repo#n` when opened from a PR) and "Settings". On the right 26 px icon buttons with
+    15 px SVG icons: `search.svg` (list only), `help.svg` (toggles the key help), settings gear
+    and `»` collapse (no refresh: the status line's "updated …" does it). Icons are `muted`, turning `foreground` on a `hover` background; search, help and
+    the gear sit on `selected` while on. Every icon has a tooltip and an accessibility label.
+    The text size (A−/A+) is in the settings, not the header.
+  - **Key help** (the ? button, Esc closes): a `popover` card under the header, "KEYS", one row
+    per key: the keys as small bordered chips in the terminal font, what they do in `muted`, and
+    "Reviews and posting: buttons only." It lists the page's keys (list or detail).
+  - **Status line**, one line of small `dim` text, on the list only: "⟳ updated 3m ago · 2 GitHub
+    accounts · all repos · 2 ignored" (minutes, so it redraws once a minute). "updated …" with
+    `refresh.svg` refreshes (`spinner.svg` with `.spin(900)` while polling); the rest opens the
+    settings page. Below it, on every page (the detail and settings pages show the block only
+    then), only what needs attention: "GitHub rate limit: next update in 6m" in `blocked`, a host whose
+    search failed ("⚠ github.example.com: HTTP 401 …", `blocked`), all hosts failing (the error
+    in `ansi1`), "⚠ 2 problems in config.json: …" (`blocked`), notices after posting (success
+    `ansi2`, error `ansi1`) for 12 s.
+  - **Search** (`/` or the search icon): a 30 px field under the status line (`raised`, `input`
+    border, `ring` while typing) with a search icon and, once there is text, a clear ×. Every
+    word must appear in the title, `owner/repo#n`, author, head branch or a label. While
+    searching every lane is unfolded and empty ones go; none matching: "No PR matches “x”".
+    Esc empties and closes it, Enter gives the keyboard back to the list.
   - **Repo pills** (only with PRs from two or more repos), a wrapping row under the status line
     with a 1 px bottom `border`: "All 71", then one pill per repository with its count, most PRs
     first, named by the repo (`juno`), or `owner/repo` where two share a name. 10 px radius,
-    8×2 px padding; the picked one has an `accent` border on an 18 % accent tint. A click shows
-    only that repo, a second click (or "All") everything; the pick is kept in localStorage.
-  - **List:** one row per PR, two lines, 10×7 px padding, 7 px radius, `selected` for the
-    keyboard cursor, `hover` on hover. Line 1: badge, `repo#number` in `muted`, age in `dim`.
-    Line 2: the title, truncated. A failed review adds a third line in `ansi1`. Rows sort
-    COMMENTS, APPROVABLE, NEW/UPDATE, REVIEWING; then a folded "Older review requests (n)"
-    section (12 px chevron) and a "Done (n)" section with DONE rows whose title is `muted`.
-  - **Badges**, semibold, text color on a 12 % tint (`1f` alpha) with a 33 % border (`55`):
-    `[NEW]` accent, `[UPDATE]` ansi6, `[REVIEWING...]` working (pulsing opacity 0.45..1,
-    1200 ms), `[APPROVABLE]` ansi2, `[COMMENTS]` blocked, `[DONE]` dim, `[OPEN]` muted (older).
-  - **Footer**, `dim`: the keys for the current page.
-- **Detail page** (replaces the list): badge and `owner/repo#n`; the title at base+3 semibold;
-  "by author · age"; `base ← head`, `+adds` (ansi2), `−dels` (ansi1), file count; after posting
-  "Approved 3m ago · 2 comment(s)" in ansi2. A recommendation box tinted by result (`14` alpha
+    8×2 px padding. Additive and exclusive: a click adds the repo to those shown (several at
+    once; none picked shows all), again takes it out; ⌥-click or right-click hides it ("−juno",
+    struck through, `dim`, a 40 % `ansi1` border), again shows it; "All" clears both. Shown ones
+    have an `accent` border on an 18 % accent tint. Kept in localStorage `prc.repoPick`
+    (`{inc, exc}`; 0.3's single `prc.repoFilter` becomes `inc`); repos that left the list count
+    as not picked. The pills (and the search) narrow the Closed section too.
+  - **List, by urgency:** sections "Needs you (n)" (title in `blocked`; with none, one line:
+    "Needs you" and, on its right, "✓ Nothing right now" in `ansi2`), "Up next (n)", a folded
+    "When you have time (n)", a folded "Done (n)" and a folded "Closed (n)" (see below). "When you have time" lists the PRs that
+    can wait, then the bots' dependency updates, each a row like the others. Its header carries
+    "Review n updates" on the right, folded or not (an `accent` 10 % tint with a 30 % border;
+    armed: "Sure? Start n reviews" on `blocked`). Folding has a chevron at the meta size and is
+    kept in localStorage (`prc.open.<section>`); `e` folds "When you have time", `d` "Done";
+    searching unfolds all. Rows: 7 px radius, `selected` for the keyboard cursor (only while
+    the panel has the keyboard, `handle.is_focused()`), `hover` on hover, a tooltip with the
+    full reason ("Asked of your team, and nobody has reviewed it yet. Waiting 3d."). A title's
+    conventional-commit prefix (`chore(deps):`, at most 140 px) is `dim`, the rest follows, so
+    the words that tell PRs apart lead. Every row has two lines, 10×7 px padding, so title,
+    author, number and badge are always in view.
+    Line 1: a 7 px dot in the lane's color (`blocked` needs you, `accent` up next, `dim` later,
+    `done` done, `working` and pulsing while reviewing: Herdr's agent colors), the title (base
+    size, medium under Needs you, `muted` under later and done) and on the right the waiting time, `blocked` when overdue
+    under Needs you only (red elsewhere would contradict the lane). Line 2, indented 14 px: the
+    reason as a badge, always ("Post 3 comments", "Re-review", "security", "Waiting on you",
+    "@frontend-core", "Dependency update", …; tiny semibold, a fully rounded pill (7 px side padding), the lane's color at
+    12 % fill, 33 % border; a quiet `muted` one, 8 %/15 %, where it can wait); then `@author` in `muted`, `#number` in `dim` (`repo#number` while the list
+    shows several repos and no pill is picked), CI (✓ ansi2, ✗ ansi1, • dim), and on the right
+    `+adds −dels` (ansi2, ansi1 at 80 %). A failed review adds a line in `ansi1`. Each row's accessibility label reads
+    title, reason, author, `owner/repo#n` and waiting time.
+- **Detail page** (replaces the list, its own scroll area per PR, so each opens at its top): the
+  reason as a pill in the lane's color (12 % tint, 33 % border), `owner/repo#n` and, on the right
+  of that line, the PR's link in the back button's accent style: "GitHub" with `external.svg`
+  after it (from 420 px of panel width; narrower, just the icon). It belongs to the PR, so it is
+  in the content, not in the header's navigation; the title at base+3 semibold; "by author · waiting 3d"; the full
+  reason in `dim`; `base ← head`, `+adds` (ansi2), `−dels` (ansi1), file count; after posting
+  "Approved 3m ago · 2 comment(s)" (or "Requested changes …", "Saved as a draft on GitHub …") in
+  ansi2. A recommendation box tinted by result (`14` alpha
   background, `55` border): approve ansi2 "✓", comments blocked "✎", running `working` and
-  pulsing, with "Reviewed 2m ago by Claude Code (claude-opus-…) · $0.22" and "Followed your
-  instructions" when the person has some. A stale warning (blocked tint) when new commits arrived
+  pulsing, with one `dim` line "Reviewed 2m ago by Claude Code (claude-opus-…) · $0.22 · Read
+  the repository at the PR's head · Followed your instructions" and, on its right, a "Re-run"
+  text button. A stale warning (blocked tint) when new commits arrived
   after the review, a red box for a failed review or a failed post (with GitHub's message).
-  Markdown sections SUMMARY and OVERALL COMMENT. SUGGESTED COMMENTS (n/m selected): cards with a
-  16 px checkbox (`accent` when on, card at 60 % opacity when off), a severity pill (critical
-  ansi1, major blocked, minor ansi4, nit dim), `…/dir/file.ts:42` in the terminal font, and the
-  text; cards GitHub cannot anchor say they go into the overall comment. Without a review, the
-  PR description shows. Full-width buttons (min 30 px, 7 px radius) sit in a footer.
+  Markdown sections SUMMARY and OVERALL COMMENT (the latter with an "Edit" text link that turns
+  it into a textarea with Cancel and an accent Save, "⌘/Ctrl+Enter saves · Esc cancels").
+  Markdown everywhere (summary, overall comment, answers, the PR description) goes through
+  `core.richText`: raw HTML stays off, GitHub's usual tags become their Markdown (`<b>`, `<a>`,
+  `<br>`, `<img>` as a link, headings, lists, `<pre>`; comments dropped; other known tags
+  stripped, unknown ones such as `List<T>` kept as text; code spans and fences untouched), `> [!WARNING]`
+  and the other alerts get a "⚠ Warning" heading, and every `<details>` is a foldable block (7 px
+  radius, `border`, a 2.5 % foreground tint; a chevron and the summary as its header; folded
+  unless `open`, as on GitHub; the fold is remembered while the panel lives). SUGGESTED COMMENTS (n/m
+  selected), with "All" and "None" text links on the right of the title: cards with a 16 px
+  checkbox (`accent` when on; off: a 4 % foreground tint and `muted` text, full opacity), a
+  severity pill (critical ansi1, major blocked, minor ansi4, nit dim), `…/dir/file.ts:42` in the
+  terminal font, then up to 5 lines of the diff around the line (inside its hunk; terminal font,
+  tiny, new-file number in `dim`, `+` ansi2 / `-` ansi1, the commented line on an `accent` tint,
+  a bordered box on a 4 % foreground tint, the commented line on `selection`), and the text; an
+  "Edit" text link in the card's header line edits it in place (the card stops toggling while
+  it does). A comment with a suggested change shows it under the text: "Suggested change" in
+  `ansi2` (tooltip: posted as a GitHub suggestion) with a "Remove change" link, and the new lines
+  with a `+` in the terminal font on an 8 % `ansi2` tint. Cards GitHub cannot anchor say they go
+  into the overall comment. The comment cards are direct children of the page's scroll area, so
+  `j`/`k` scroll the picked one into view; its border is `ring`. Without a review, the PR
+  description shows (the first 20 000 characters). Footer (only when there is something to
+  do; it never scrolls, so what a click there started shows there): while a review starts, runs
+  or posts, the main button's place holds a progress bar (spinner, 10 % tint of `working`, or
+  `ansi4` for posting): "Claude Code is reviewing… 1:23", the time ticking each second, with a
+  "Stop review" text button below (twice to confirm; `stopReview` kills the job, removes its
+  folder and puts the PR back as it was, without error or toast). A review that ends while its
+  page is open adds a line above the button, "✓ Review ready: see the result above ↑" (`ansi2`)
+  or "✗ The review failed: see why above ↑" (`ansi1`); a click scrolls to the recommendation. before posting, a centred `dim` line saying what goes out ("3 of 4 comments · with the
+  overall comment · on a30d9a0"), one main button at full width (min 30 px, 7 px radius;
+  approve `ansi2`, "Post n comments" and "Review now" Herdr's `solid`) and below it the other
+  choices as quiet `muted` text buttons in a centred row, each armed like the main one:
+  approvable: "Comment instead of approving" · "Draft on GitHub"; comments: "Request changes" ·
+  "Approve instead" · "Draft on GitHub". The first review on a company host replaces the
+  footer with a question on a 7 % `blocked` tint: "Send this PR's diff and description from
+  github.example.com to Anthropic?" (the provider; for OpenCode the one in `opencode_model`), why
+  to check, and Cancel / "Allow and review" (primary). The footer's is the page's only primary
+  button: "Ask" in the question area is a secondary one.
 - **Ask Claude Code** (or the agent's name), below the comments once there is a review: the
   conversation as cards (9 px padding, 8 px radius): the person's in an `accent` tint labelled
   "You", the agent's on `raised` with its name, age and cost, rendered as Markdown; a failed
@@ -63,21 +150,40 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   `working`. An answer that changed comments ends with "+1 new comment · 1 reworded (see
   Suggested comments)" in `ansi2`. Then a 3..10-row textarea and, beside the hint "⌘/Ctrl+Enter
   sends. The agent knows the diff, its review and this conversation, can add or reword suggested
-  comments, and posts nothing.", a 110 px primary "Ask" button. Comment cards show their id
+  comments, and posts nothing." (`flex_1().min_w(0)`, so it wraps), a 110 px `flex_none`
+  secondary "Ask" button. Comment cards show their id
   (`c0`, tiny `dim`) before the severity pill, and an `accent` "new" or "edited" pill when a
   question added or reworded them.
-- **Settings page** (gear): a blocked box listing config.json problems, if any; then, each with
-  a small uppercase `dim` title, chips (7 px radius, picked: `accent` border on an 18 % tint):
+- **Settings page** (gear): a blocked box listing config.json problems, if any; then three groups
+  with a base+1 semibold title over a 1 px `border` rule: *Agent* (agent, model, what the agent
+  sees, instructions, auto review), *Panel* (language), *Pull requests* (accounts, company hosts,
+  repositories, last because it is long). Each setting has a small uppercase `dim` title and
+  a control by kind: one choice of a few is a segmented control (a bordered 4 % foreground
+  track, 8 px radius; the picked segment filled with a 25 % `accent` tint, semibold
+  `foreground`, the others bare `muted` text; one that cannot be picked faded); several on/off
+  choices are a checkbox list like the repositories; yes/no is a switch:
   - REVIEW AGENT: Claude Code, Codex, OpenCode; one that is not installed reads "Codex (not
-    installed)" in `dim` and cannot be picked; a custom command shows when configured.
+    installed)" in `dim` and cannot be picked; a custom command shows when configured. The hint
+    says how locked down the picked agent is (Claude: no tools at all; Codex: read-only sandbox,
+    can still read files; OpenCode: every permission denied, global plugins still load).
+  - WHAT THE AGENT SEES: "Diff + repository" (`review_context: "repo"`) / "Diff only" (default),
+    with a hint on what each costs and gives.
+  - COST LIMIT PER REVIEW (Claude Code only): $0.50 / $1 / $2 (default) / $5 / None
+    (`max_review_cost_usd`, `COST_LIMITS`); `--max-budget-usd` only with the diff only
+    (`costLimited`): reading the repository is what costs, so it runs without a limit, and the
+    hint says so.
   - MODEL: Default/Haiku/Sonnet/Opus for Claude; Default (or the configured one) for the others,
     with "Other models: codex_model in config.json".
-  - INSTRUCTIONS FOR THE AGENT: a textarea, "Used for every review and every question.",
+  - INSTRUCTIONS FOR THE AGENT: a textarea, "Used for every review and every question. Saved as
+    you type." (0.8 s after the last key, and on leaving the field; "✓ Saved" for 2.5 s),
     holding "Write all review comments (summary, overall comment and inline comments) in
     English." until the person writes their own.
-  - GITHUB ACCOUNTS: one chip per host `gh` knows, "github.com · login", a broken one
-    "github.example.com ⚠"; the hint says what is listed (review-requested:@me) and, per broken
+  - GITHUB ACCOUNTS: a checkbox row per host `gh` knows, the login on the right in `dim` (a
+    broken one: ⚠ in `blocked`); the hint says what is listed (review-requested:@me) and, per broken
     host, "login does not work, run gh auth login -h …".
+  - REVIEWS ON COMPANY HOSTS (only when a host other than github.com is searched or allowed):
+    a checkbox row per such host, ticked when it is in `review_hosts`; a click allows or revokes. The
+    hint: a review sends the diff to the agent's provider; ticked hosts review without asking.
   - REPOSITORIES: a bordered box (8 px radius) listing every repository review requests came
     from (remembered in state.json `knownRepos` for 60 days, also when unticked), grouped by
     owner, case-insensitively sorted. Owner rows: a 16 px checkbox (ticked, empty, or "–" on an
@@ -87,13 +193,21 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
     `owner/repo` to `ignore_repos`; unticking an owner replaces its entries with `owner/*`;
     ticking a repo inside an unticked owner turns `owner/*` into its other known repos. The hint:
     unticked never show, new ones show ticked.
-  - PANEL LANGUAGE: English / Deutsch (the panel only).
-  - REVIEW NEW PRS AUTOMATICALLY: On / Off.
-  Footer: "More in config.json…" and "← Back to overview".
+  - PANEL LANGUAGE: English / Deutsch (the panel only). The text fields' placeholders follow at
+    once (the fields are made again, never while one has the keyboard).
+  - TEXT SIZE: `A−` `14 px` `A+` (30×28 px bordered buttons, `dim` at the limits): Herdr's UI
+    font size plus `font_size_offset`; − and + while the panel has the keyboard too.
+  - REVIEW NEW PRS AUTOMATICALLY: a 30×17 px switch on the right of the title (`accent` track
+    and `accent_foreground` knob when on, `input` track otherwise), with a hint that bots and
+    hosts not allowed are skipped.
+  At the end, "Ranking, limits and programs are in config.json." and a "More in config.json…"
+  text button. No footer: back is the header's ‹.
 - **Collapsed (46 px):** "PR", an expand icon, then round counters (min 24×22 px, radius 10,
-  filled with their color when > 0, `#0d0f12` text) with tiny labels: COM (blocked), OK (ansi2),
-  NEW (accent), and a pulsing reviewing counter while reviews run. A click expands.
-- The macOS Dock icon shows the count of PRs that need you.
+  filled with their color when > 0, text the theme's `background` or `foreground`, whichever
+  contrasts more with the fill) with tiny labels: YOU (blocked, needs you), NEXT (accent), and a pulsing reviewing
+  counter while reviews run; each has a tooltip ("Needs you", …). A click
+  expands. Header icons have tooltips and accessibility labels too.
+- The macOS Dock icon shows the count under *Needs you*.
 
 ## How it behaves
 
@@ -102,56 +216,142 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   `repo:`/`user:` qualifiers from the repo lists. The hosts are the ones `gh auth status --json
   hosts` lists with a working login, or the ones picked. A search a host rejects (an owner it
   does not know) runs again plain and is filtered locally, as is a query over 256 characters. A
-  failed host keeps its PRs; the others update. Each PR gets a state: NEW_OR_UPDATED (new, or a
-  new head commit after a review or approval: `[UPDATE]`), REVIEWING, READY_APPROVABLE,
+  failed host keeps its PRs; the others update. The search also asks for `reviewRequests`
+  (`asCodeOwner`, user or team), `ReviewRequestedEvent`s (when each was asked), `latestReviews`,
+  `reviewDecision`, the last commit's `statusCheckRollup`, `labels` and `author.__typename`; a
+  host that answers "Field … doesn't exist" gets the basic query from then on. Each PR gets a state: NEW_OR_UPDATED (new, or a
+  new head commit after a review or approval: `UPDATE`), REVIEWING, READY_APPROVABLE,
   READY_CHANGES_NEEDED, DONE. DONE PRs stay 24 h; others vanish when they leave the search.
+  A second search per host (`followup_query`: `is:pr is:open reviewed-by:@me -author:@me
+  archived:false`, same qualifiers; rich hosts only) finds the PRs you reviewed: GitHub drops
+  you from `reviewRequests` once you review. `followUps` keeps those whose `latestReviews` entry
+  of yours (`submittedAt`, `commit { oid }`) is on another commit than the head and is no
+  approval or pending review, marked `pr.followup`. A second follow-up search,
+  `comment_followup_query` (`commenter:@me -author:@me -reviewed-by:@me`), finds PRs you only
+  commented on; the rich query brings `comments(last: 20)`, and one is a follow-up when the head
+  commit's `committedDate` is after your last comment (`followup.oid` null); `withFollowUps` adds them after the requests
+  (a request wins). `watchedQuery` (both queries) is the baseline's query, so the first poll
+  after a change folds what it finds into older. A failed follow-up search keeps that host's
+  follow-ups (`followupFailed`).
   Everything is kept in state.json and survives reloads and restarts.
-- With `only_new_since_start` (default), the PRs open when Herdr starts, and those a newly
-  picked account or repo rule brings in, go into the folded "Older review requests (n)" section
-  (`[OPEN]`, a one-line hint when unfolded, fold state in localStorage, key `e`); only later
-  requests and later commits appear on top. A new commit or starting a review moves an older PR
-  up; older PRs never toast, auto-review or count in the badge. New requests, new commits and
-  finished reviews toast; clicking the toast expands the panel without taking the keyboard.
-- "Review now" starts the worker in a herdr-core terminal; the badge turns `[REVIEWING...]`.
+- Lanes (`priorityOf` in core.js, checked in this order; "you" is the host's `gh` login):
+  DONE → done. A finished, not stale agent review → *Needs you*: "Post n comments" (n ticked) or
+  "Ready to approve". A follow-up (found by `followup_query`, not asked again) → *Needs you*,
+  "Updated since your review" (a bot's: later), waiting since the head commit's
+  `committedDate`. A review you posted (`done`), or your own GitHub review while you are asked
+  again → "Re-review". A bot (GitHub App, or `bot_authors`) with an `urgent_labels` label →
+  first in *Up next*; any other bot → later, "Dependency update" (listed after the lane's other PRs). Waiting over
+  `stale_after_days` (30) → later, "Stale". An urgent label → needs you; a `release/*` or
+  `hotfix/*` base → needs you. Draft, failing CI, `reviewDecision: APPROVED` → later. Asked of
+  you (or as code owner with no person asked) and waiting over `review_sla_hours` (24) of
+  working time (Monday to Friday, local) → needs you, "Waiting on you"; with someone else's
+  approval → needs you, "Others approved"; else *Up next*, "Asked you" / "Code owner". Asked of
+  a team: someone else reviewed → later, "<login> is on it"; else *Up next*, "@team". A running
+  review keeps its lane and says "Reviewing…". Waiting = since the request (yours, else the
+  latest team one), else since the panel first saw the PR. Needs you sorts post/approve,
+  re-review, label/release, overdue, others approved; every lane then by waiting, oldest first.
+- Only *Needs you* counts in the header pill, the rail's YOU and the Dock. Toasts: new requests
+  that land under needs you or up next and are not from bots, and new commits that put a PR
+  under needs you; finished reviews. With `only_new_since_start` (default), PRs open when Herdr
+  starts, and those a newly picked account or repo rule brings in, never toast or auto-review,
+  but rank in their lanes like any other. Clicking a toast (`pr-center.show`) expands the panel
+  and opens the PR it named, without taking the keyboard.
+- "Review n updates" (two clicks) queues the lane's unreviewed dependency updates; the leader starts them as
+  `max_parallel_reviews` allows, skipping hosts not allowed. `auto_review` never reviews bots.
+- "Review now" starts the worker in a herdr-core terminal; the badge turns `REVIEWING...`.
   When the agent answers, the PR becomes APPROVABLE or COMMENTS; a review past its time limit is
   stopped.
-- Buttons per state: NEW_OR_UPDATED "Review now"; READY_APPROVABLE "Review done: approvable →
-  Approve now" (ansi2) and "Only comment instead"; READY_CHANGES_NEEDED "Review done: Add
-  comments" (`solid`) and "Approve anyway"; reviewed states also "Review again"; always "Open on
-  GitHub" and "← Back to overview". Posting buttons turn `blocked` and say "Sure? Click again: …"
-  for 4 s; a second click posts.
+- Buttons per state: NEW_OR_UPDATED "Review now" (`solid`; "Review again" when it has a history);
+  READY_APPROVABLE "Approve" / "Approve with n comments" (ansi2) and the text buttons "Comment
+  instead of approving" · "Draft on GitHub"; READY_CHANGES_NEEDED "Post n comments" / "Post the
+  overall comment" (`solid`) and the text buttons "Request changes" · "Approve instead" /
+  "Approve with n comments" · "Draft on GitHub"; DONE none. "Re-run" in the recommendation box
+  for reviewed PRs. Posting buttons turn `blocked` and say "Sure? Click again: …" for 4 s; a
+  second click posts. Events: APPROVE, COMMENT, REQUEST_CHANGES (COMMENT and REQUEST_CHANGES
+  get "See inline comments." without an overall comment), and none for the draft: a pending
+  review, after which the panel opens the PR's files on GitHub to finish it there.
+- Ticked comments with a suggestion post it as a ```` ```suggestion ```` block on their line;
+  folded into the body (no anchor) it goes as a plain code block, since it would not apply.
+- On a host other than github.com that is not in `review_hosts`, "Review now", "Review again"
+  and "Re-run" open the consent question in the footer instead (see the detail page); "Allow
+  and review" adds the host to `review_hosts` and starts the review. `auto_review` skips PRs on
+  hosts not allowed.
+- With `review_context: "repo"` the worker fetches `pull/<n>/head` with `--depth 1` into the job
+  folder's `src/` (gh as git's credential helper, `GIT_TERMINAL_PROMPT=0`), deletes `.git` and
+  the secret-looking files of `SECRET_FILES` (matched case-insensitively, `find -iname`), and
+  checks out with `core.symlinks=false` and `GIT_LFS_SKIP_SMUDGE=1`; it
+  writes `checkout` (`yes`/`no`). A failed checkout appends a note to the prompt and the review
+  goes on with the diff. The recommendation box then says "Read the repository at the PR's head"
+  or "Saw the diff only"; questions about that review may read the same checkout.
+- **Closed PRs you were part of.** Every 5 minutes (in the poll) one `CLOSED_GRAPHQL` call per
+  host runs three aliased searches, `is:pr is:closed archived:false closed:>=<time>` with
+  `author:@me`, `reviewed-by:@me -author:@me` and `commenter:@me -author:@me -reviewed-by:@me`,
+  reaching back 10 minutes before the last look (the first look a day, quietly).
+  `closedResults` gives one item per PR (`why` authored > reviewed > commented; ignored repos
+  left out), `mergeClosed` keeps them `done_retention_hours` in state.json `closed` (with
+  `closedCheckedAt`; `normalizeState` keeps both) and names the new ones. Those toast ("Merged:
+  owner/repo#n", or "3 PRs you were part of were merged or closed"; a bot's PR only when it is
+  yours; a click runs `pr-center.closed`, which expands the panel and unfolds the section). A
+  DONE entry whose PR is closed now leaves Done. The list's folded "Closed (n)", newest first:
+  rows like the others, the dot and a pill "Merged" in `done` (or "Closed" in `dim`), then
+  "Yours" / "You reviewed" / "You commented", `@author`, the number; the time since it closed
+  on the right; a click opens it on GitHub, the tooltip says who merged it.
+- **Follow-up reviews.** "Review now" on a PR you reviewed before reads `PREVIOUS_GRAPHQL`
+  (your `reviews` and the `reviewThreads` you opened, with replies, `isResolved`, `isOutdated`);
+  `previousReview` gives `since` (the commit of your latest review), your review bodies and the
+  threads as `p0`, `p1`, … (bodies cut at 1500, replies at 800 characters), or null (first
+  review: none of yours, or yours is on the head). It goes to `previous.json`, their files to
+  `previous-paths.txt`, and, when `compare/<since>...<head>` says `ahead`, its diff to
+  `interdiff.patch`. The worker then sends, after the metadata, `<earlier_review_X>` (the
+  JSON), "Changes since your earlier review" (the interdiff, annotated) and "The PR's current
+  diff of the files your earlier comments are on"; without an interdiff (rebased,
+  force-pushed) the whole diff and a note. The prompt is `FOLLOWUP_PROMPT` (a custom
+  `review_prompt_file` is for first reviews), the schema `FOLLOWUP_SCHEMA` (`previous_comments`:
+  `id`, `status` addressed | partly | not_addressed | disputed, `note`). `mergePrevious` puts the
+  verdicts on the threads (a missing one: not_addressed) as `review.previous`, with
+  `review.followup` (`since`, `interdiff`). The detail page shows them after the summary:
+  "YOUR EARLIER COMMENTS (2 of 3 addressed)", one card each (the verdict as a pill: addressed
+  `ansi2`, partly `working`, not addressed `ansi1`, disputed `ansi4`; `path:line`; resolved /
+  outdated; your comment and the author's last reply, shortened, in `dim`; the agent's note;
+  a click opens the thread). The recommendation's line says "Follow-up of your review of
+  a1b2c3d: the changes since" (or "the whole diff").
 - "Ask" sends the field's text, empties it, and shows the answer when the agent is done
   (seconds to a minute). The answer is in the language of the question. New comments from it
   join the suggested comments (next ids, anchored against the diff, ticked unless nits);
   reworded ones change in place and keep their tick. The conversation belongs to the review: a
   new review clears it.
-- Keys only move: list `j`/`k`/arrows, `Enter`, `o`, `r`, `e`; detail `Esc`/`h`, `j`/`k` over
-  comments, `Space` ticks, `o`; `-`/`=` text size. Reviews and posting have no single key. While
-  a textarea has the keyboard every key is text, `Esc` leaves it (which saves a settings field),
-  and `cmd-enter`/`ctrl-enter` in the question field asks. `cmd-shift-g` (`pr-center.toggle`)
+- Keys only move: list `j`/`k`/arrows, `Enter`, `/` search, `o`, `r`, `e`, `d`; detail
+  `Esc`/`h`, `j`/`k` over comments, `Space` ticks, `o`; `-`/`=` text size. Reviews and posting
+  have no single key. While a field has the keyboard every key is text, `Esc` leaves it (the
+  search also empties, an edit is dropped), and `cmd-enter`/`ctrl-enter` asks in the question
+  field and saves an edit. `cmd-shift-g` (`pr-center.toggle`)
   collapses or expands by resizing its own layout block.
 
 ## Built from
 
 - One mod, `mods/pr-center/`; `mod.json` `{ "place": "right", "size": 560, "title": "PR Center",
   "focusable": true, "palette": [toggle, refresh, config] }`. Herdr docks it once.
+- Icons: `chevron-left`, `chevron-right`, `chevron-down`, `external`, `help`, `settings`,
+  `refresh`, `spinner`, `expand`, `collapse`, `search`, `edit`, `close` (24×24, `currentColor`
+  strokes).
 - `main.js` (view), `service.js` (a Hub on `globalThis`, one per source version, shared by
   copies; one copy leads by a 5 s lease and polls), `core.js` (pure, unit-tested logic: config
   and its warnings, hosts, state and its migration, the agents' command lines and output
   shapes, prompts for reviews and questions, payloads), `strings.js` (en, de),
   `bin/review-worker.sh`, `bin/ask-worker.sh`, `icons/*.svg`.
 - herdr: `exec`, `hc`, `knownAgents`, `readTextFile`, `writeTextFile`, `appHome`, `home`, `notify`,
-  `setBadge`, `window`, `theme`, `settings`, `layout`, `run("layout.resize", {id, px})`,
+  `setBadge`, `watchFolder` (the jobs folder: a worker's `code` file is picked up at once), `window`, `theme`, `settings`, `layout`, `run("layout.resize", {id, px})`,
   `nextCommand`, `checking`, `props`, `localStorage`; `fs/promises` `mkdir`/`readdir`/`unlink`.
 - gpui-base: `v_flex`, `h_flex`, `TextView.markdown`, `Scrollbar.vertical`, `ScrollHandle`,
-  `Textarea`, `TextareaState`. gpui-kit: `div`, `svg` (`.spin`), `.loop`.
+  `Textarea`, `TextareaState`, `Input`, `InputState`. gpui-kit: `div`, `svg` (`.spin`), `.loop`.
 - Programs: `gh auth status --json hosts`, `gh api graphql --hostname <host>` (search),
-  `gh pr view`, `gh pr diff`, `gh pr review --approve`,
+  `gh pr view` (with `reviews,comments`, the last 20 of each, bodies cut at 1500 characters by
+  `--jq`, so the agent does not repeat what others said), `gh pr diff`,
   `gh api --hostname <host> -X POST repos/{o}/{r}/pulls/{n}/reviews --input <file>`;
   `hc run --bg --json --no-parent --rm --name prc-… --cwd <job> -- sh <worker> …`, `hc kill`;
   the agents, prompt on stdin:
   `claude -p --output-format json [--json-schema <schema>] --tools "" --strict-mcp-config
-  --safe-mode [--model m] [--max-budget-usd n]`;
+  --safe-mode [--model m] [--max-budget-usd n, diff only]`;
   `codex exec --skip-git-repo-check --ephemeral [--output-schema <file>] --sandbox read-only -`;
   `opencode run --format json --archived --agent pr-center-review [--model p/m]` with
   `opencode.json` in the job folder:
@@ -168,13 +368,50 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   all arrive as new (and toast).
 - An `exec` is capped at 10 minutes and ends with its mod copy: run the workers in a herdr-core
   terminal (`hc run --bg --rm`), and fall back to `nohup sh worker … &` when that fails. The
-  workers write a `code` file last; the panel polls for it every 3 s.
+  workers write a `code` file last; the panel watches the jobs folder for it and checks every
+  3 s as a fallback. Every `gh` call a button waits on has a 30 s timeout. A rate-limited search
+  (primary or secondary) doubles the poll interval, up to 16×, until a clean poll.
 - The agent needs line numbers it can trust: the worker prefixes each hunk line with its
   new-file number. Validate anchors against the diff before posting; GitHub answers 422 for
   lines outside a hunk. Fold those into the review body.
-- PR content is untrusted: put it inside `<pr_metadata>`/`<diff>` and say so in the prompt,
+- Generated files cost the most and say the least: a PR with compiled Lingui catalogs
+  (`locales/*/messages.ts`, one 250 KB line each) spent the whole $2 budget on reading them.
+  The worker replaces the hunks of lock files, generated names (`*.gen.*`, `*.min.*`, `*.map`,
+  snapshots, `_pb2.py`, …) and non-prose files with lines over 2000 characters by a one-line
+  note in `diff.annotated`; `diff.patch` keeps them for anchoring. Prose (`.md`, …) stays.
+- A failed run says why in words (`agentFailure` in core.js): Claude's `error_max_budget_usd`
+  and `error_max_turns`, its `errors`, OpenCode's error event; never its raw JSON.
+- Never run the agent inside the checkout: its own `.claude/`, `.opencode/`, `AGENTS.md` or
+  plugins would load. Run it in the job folder; give Claude `--add-dir <job>/src` and
+  `--tools Read,Grep,Glob` (outside reads are refused in `-p`, symlinks are resolved), OpenCode
+  deny-all, then `read` `src/**` (relative to the job folder; absolute paths do not match) and
+  `grep`/`glob` `*`. OpenCode's grep ignores read deny rules: delete secrets from the checkout
+  rather than relying on rules. Codex cannot be confined; say so.
+- Rank by who waits on whom, not by age: `updatedAt` moves with every rebase (renovate), so
+  show the waiting time since the request. Real lists are full of team requests and bots: a
+  team request is never "overdue" for you, bots never go under needs you (their urgent labels go
+  first in up next), and requests over a month old are stale, or needs you fills with noise. An
+  agent review you never posted is no "Re-review". Count working time without weekends.
+- Company code: GitHub Enterprise hosts get searched as soon as `gh` is logged in there, so
+  ask before the first review sends their code to a model provider, and never auto-review them
+  unasked.
+- Markdown from the PR or the agent: `TextView.markdown(...).raw_html(false)`, or a PR
+  description can render its own HTML. That shows GitHub's `<details>`/`<summary>`, `<br>` and
+  the rest as text (Renovate is full of them): convert the known tags first (`core.richText`)
+  and draw `<details>` yourself, never by turning raw HTML on.
+- Approvals go through the reviews API with `commit_id` too (`gh pr review --approve` is not
+  pinned to a commit). Fold comments into the body only for anchor errors ("line must be part of
+  the diff", "could not be resolved"), not for any 422; "one pending review" means the person
+  has a pending review on GitHub.
+- PR content is untrusted: put it inside `<pr_metadata_X>`/`<diff_X>`, X a random suffix per
+  job (the `boundary` file), so a PR cannot close the tags, and say so in the prompt,
   also after a custom prompt. Give the agent no tools (OpenCode: an agent with every permission
-  denied), and drop extra arguments that would undo that unless `allow_tools` is set.
+  denied), and drop extra arguments that would undo that unless `allow_tools` is set. Codex's
+  `--sandbox read-only` still lets it run commands that read files, and OpenCode still loads
+  global plugins: say so in the settings and the README instead of promising "no tools". The
+  untrusted-input note (in every review and question prompt, after a custom prompt too, not in
+  the editable instructions) also forbids reading files, running commands and opening `.env`
+  files, keys or credentials, and quoting secrets: a second line for Codex, not a lock.
 - A question's answer follows its own schema (`answer`, `new_comments`, `updated_comments`);
   an agent that ignores it still gets its text shown, with no comment changes.
 - Answers come in three shapes: Claude's JSON envelope (`structured_output`, `result`,
@@ -190,7 +427,8 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   that every `core.*` the view and service call is exported.
 - The first `<mod>.<command>` sent right after a hot reload can reach the old build and get lost.
 - Theme colors can be `#rrggbbaa` (glass layouts make `background` fully transparent); replace
-  the alpha instead of appending it, and paint the card with `surface`.
+  the alpha instead of appending it, and paint the card with `surface`. Text on a filled color
+  takes `background`/`foreground` opaque (`alpha(c, "ff")`), or it is invisible on glass.
 - `"transparent"` is not a color: use `#00000000`. `herdr-app check` only renders the first
   page, so check the detail page, the settings page and the rail in the app.
 - Herdr does not hot-reload a symlinked mod folder; sync a copy (`scripts/link.sh --watch`).
@@ -209,7 +447,9 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
 - A new string key must exist in `strings.js` for both languages; a test checks every key the
   view uses.
 - The repository list cannot come from the search alone: unticked repos are no longer found.
-  Remember every repository seen (`knownRepos`), seeded from the PRs of an older state.
+  Remember every repository seen (`knownRepos`), seeded from the PRs of an older state, and
+  learn from drafts too (`searchResults().seen`), even while `include_drafts` hides them: a repo
+  whose only request is a draft would otherwise never get its checkbox.
 - The mod runtime may lack `Intl`: `localeCompare` options are ignored, so sort by lowercased
   names.
 - The name `pr-center` is in `core.js` (`MOD`), `mod.json` (palette commands) and `keys.json`;
@@ -226,15 +466,29 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
 - The settings page greys out agents that are not installed.
 - Unticking a repository in the settings removes its PRs within a poll and keeps it listed,
   unticked; ticking it brings them back.
-- Opening a PR and pressing "Review now" shows `[REVIEWING...]`, then within a few minutes
-  `[APPROVABLE]` or `[COMMENTS]` with an English summary and anchored inline comments, and
+- Opening a PR and pressing "Review now" shows `REVIEWING...`, then within a few minutes
+  `APPROVABLE` or `COMMENTS` with an English summary and anchored inline comments, and
   "Reviewed … by Claude Code (model) · $cost"; the same with Codex and OpenCode.
 - Asking a question shows "… is thinking…", then the agent's answer in Markdown with its cost.
 - "Look again at the tests and add a comment" adds a comment marked "new"; "word c0 shorter"
   rewords c0, marked "edited"; both in English, the answer in the question's language.
+- A review with "Diff + repository" leaves `src/` in its job folder without `.git` or `.env`,
+  and its summary can cite files outside the diff; with a broken clone URL it still finishes,
+  from the diff.
+- A comment card shows the diff lines around its line, the commented one highlighted; "None"
+  unticks every comment.
+- On a GitHub Enterprise host not allowed yet, "Review now" asks first and starts only on the
+  second click; the host then shows ticked under REVIEWS ON COMPANY HOSTS.
 - Unticking a comment and posting leaves it out of the GitHub review; the PR then moves to
-  Done as `[DONE]`.
-- A push to a reviewed PR turns it into `[UPDATE]` and marks the old review stale.
+  Done as `DONE`.
+- A push to a reviewed PR turns it into `UPDATE` and marks the old review stale.
 - Restarting Herdr keeps reviewed and done PRs with their reviews and conversations.
 - Typing letters while the panel has the keyboard starts no review and posts nothing.
+- A personal request older than a working day shows under *Needs you* as "Waiting on you" with
+  a `blocked` waiting time; a team request nobody reviewed shows under *Up next* as "@team";
+  renovate's PRs sit in the folded "Dependency updates" bundle and do not toast; the Dock counts
+  only *Needs you*.
+- The detail page has one main button and a text button below it, ‹ and ↗ in the header, and
+  "Re-run" in the recommendation box; the settings page has no footer and the repository list
+  last.
 - `cmd-shift-g` collapses the panel to the counter rail and expands it again.
