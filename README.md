@@ -106,10 +106,24 @@ workers are POSIX `sh` + `awk`.
 
 ## Install
 
-### From the Herdr mod gallery
+### With your agent (recommended)
 
-Find **PR Center** at [herdr.dev/mods](https://herdr.dev/mods) and ask your agent in
-Herdr to add it (`herdr.dev/mods/andypf/herdr-pr-center`), or copy it by hand:
+Paste this into the coding agent you use in Herdr (Claude Code, Codex, OpenCode, …):
+
+```text
+Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/andypf/herdr-pr-center
+```
+
+Herdr's `AGENTS.md` tells the agent how to add a shared mod: it reads `RECIPE.md` and every
+file first, tells you what the mod does beyond its own folder (this one reaches the network
+through `gh`, runs programs: `gh`, `hc`, the review agent, and keeps its data in
+`~/.config/herdr-app/data/pr-center/`), copies `mods/pr-center/` into
+`~/.config/herdr-app/mods/` (renaming it if the name is taken), and merges the shortcut from
+`keys.json` into yours. Herdr docks the panel on the right the first time it sees the folder.
+Log `gh` in first (see *Requirements*); the panel finds your accounts and installed agents by
+itself.
+
+### By hand
 
 ```sh
 git clone https://github.com/andypf/herdr-pr-center
@@ -397,7 +411,8 @@ Herdr's gallery lists public repositories with the topic **`herdr-mod`** that co
 folder, a `RECIPE.md` and a `preview.png` (it shows up at herdr.dev/mods within the hour).
 Before tagging a release, take a screenshot with `herdr-app shot shot.png`, crop it to the panel
 and save it as `preview.png`, check `RECIPE.md` against the files, and note the release in
-`CHANGELOG.md`.
+`CHANGELOG.md`. Once it is listed, the install line can use the gallery address too:
+`Read ~/.config/herdr-app/AGENTS.md, then add this mod: herdr.dev/mods/andypf/herdr-pr-center`.
 
 The mod's name `pr-center` lives in `core.js` (`MOD`), the palette entries in `mod.json`, and
 `keys.json`. An agent that installs it under another name (because `pr-center` is taken)
