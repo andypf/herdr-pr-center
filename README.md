@@ -24,11 +24,12 @@ leaving your terminals.
 │ ● chore(deps): pin dependencies       43d │
 │   [Dependency update] @renovate #2232 ✓   │
 │ › Done (1)                                │
+│ › Closed (3)                              │
 └───────────────────────────────────────────┘
 ```
 
-The list answers **what needs you first**, not what is newest. Every PR sits in one of three
-lanes. Each row leads with the title and a dot in Herdr's own status colors (`blocked` = waits
+The list answers **what needs you first**, not what is newest. Every open PR sits in one of
+three lanes; below them, folded, *Done* (what you finished here) and *Closed*. Each row leads with the title and a dot in Herdr's own status colors (`blocked` = waits
 on you, as in the agents list); the reason is a badge below it; hover a row for the full reason.
 
 | Lane | What lands there |
@@ -36,28 +37,44 @@ on you, as in the agents list); the reason is a badge below it; hover a row for 
 | **Needs you** | A finished agent review waiting for your click (*Post 3 comments*, *Ready to approve*) · new commits after a review you posted (*Re-review*) · new commits on a PR you reviewed, also on GitHub, without being asked again (*Updated since your review*; a bot's under *When you have time*) · an urgent label (`security`, `hotfix`, `urgent`, …) or a `release/*` / `hotfix/*` base · asked of you personally (or as code owner) for over one working day (*Waiting on you*) · others approved and you are still asked |
 | **Up next** | Asked of you or as code owner · asked of your team while nobody has reviewed yet (`@team`) · a bot's update with an urgent label, first |
 | **When you have time** (folded) | Your team already reviewed it · drafts · failing CI · approved already · waiting over 30 days (*Stale*) · then the **dependency updates** from bots, each tagged *Dependency update*, with *Review n updates* in the lane's header |
+| **Done** (folded) | PRs you posted a review on through the panel (approved, commented, changes requested, drafted), for 24 h, until they get new commits or are closed |
+| **Closed** (folded) | PRs you wrote, reviewed or commented on that were merged or closed in the last 24 h; a click opens one |
 
 Within a lane, the longest waiting comes first. The time right of the title is how long the PR has
-waited **for you**: since the request (yours, else your team's), not since the last push, and it
-turns `blocked` once a personal request is overdue (one working day, Monday to Friday). The
+waited **for you**: since the request (yours, else your team's), not since the last push (for
+*Updated since your review*: since the new commits), and under *Needs you* it turns `blocked`
+once a personal request is overdue (one working day, Monday to Friday). The
 second line always holds the reason as a badge, the author, the number (with the repo while
 several show), CI (✓ ✗ •) and, on the right, the lines added and removed. Conventional-commit
-prefixes (`chore(deps):`) are dimmed. The header pill, the Dock badge and
-toasts count only **Needs you**; renovate does not interrupt you.
+prefixes (`chore(deps):`) are dimmed. The repo pills narrow the list: a click adds a repo to
+those shown, ⌥-click or right-click hides one. The header pill and the Dock badge count only
+**Needs you**; renovate does not interrupt you.
 
 Detail page per PR: the reason and how long it has waited, metadata, the agent's summary of the
 diff and risks, a clear recommendation, the suggested inline comments (file and line, with the
 lines of the diff they point at, and a **suggested change** where the fix is small) to tick on or
 off (or all / none at once) and **edit in place**, the overall comment (editable too), a field
-to **ask the agent about the review**, and one main button:
+to **ask the agent about the review**, and one main button in the footer, which never scrolls
+away:
 
 | State | Main button | Second choice (text button) |
 |---|---|---|
 | not reviewed | **Review now** (*Review again* after new commits) | |
-| reviewing | (the agent is running in the background) | |
+| reviewing | a progress bar: *Claude Code is reviewing… 1:23* | *Stop review* |
 | approvable | **Approve** (*Approve with 2 comments* when some are ticked) | *Comment instead of approving* · *Draft on GitHub* |
 | comments | **Post 3 comments** (*Post the overall comment* with none ticked) | *Request changes* · *Approve instead* · *Draft on GitHub* |
 | done | | |
+
+The header shows the review's state beside the PR, since the header never scrolls either
+(*Reviewing…*, *✓ Approvable*, *✎ 3 comments*, *✗ Review failed*, *✓ Approved*), and a review
+that ends while you are on the page says so above the button (*Review ready: see the result
+above ↑*).
+
+**Reviewing again after the author pushed.** A PR you reviewed before (here or on GitHub) gets
+a **follow-up** instead of a fresh review: *Your earlier comments (2 of 3 addressed)* lists each
+of your comments with a verdict (*Addressed*, *Partly*, *Not addressed*, *Disputed*), the
+author's last reply and a note; a click opens the thread. New comments only concern what
+changed since your review. See *How it works*.
 
 *Re-run* sits in the recommendation box; **‹ PRs** (back, also `Esc`) in the header, and **GitHub ↗** beside the PR's
 `owner/repo#n`. Above the main button a line says what a post sends: *3 of 4 comments · with the
@@ -79,7 +96,8 @@ links, images, `<br>`, headings and lists turn into their Markdown. Raw HTML is 
   `gh auth login` (github.com) and `gh auth login -h github.example.com` (GitHub Enterprise).
 - One review agent, logged in. The settings page offers the ones that are installed:
   - [Claude Code](https://claude.com/claude-code) (`claude -p`), the default. Reviews cost API
-    usage (a small PR is a few cents; each run is capped at $2 by default).
+    usage (a small PR is a few cents; with *Diff only* each run is capped at $2 by default, see
+    *Cost limit per review*).
   - [Codex](https://developers.openai.com/codex) (`codex exec`).
   - [OpenCode](https://opencode.ai) (`opencode run`), with whatever model you configured there.
 
@@ -128,7 +146,8 @@ validates the installed copy.
 The panel takes the keyboard only when you click into it. Collapsed, it turns into a slim rail
 with counters (needs you, up next, reviewing). The macOS Dock icon shows how many PRs need you.
 Toasts appear for new requests asked of you or your team (not from bots), for new commits on a
-PR you reviewed, and for finished reviews; clicking one opens that PR.
+PR you reviewed or commented on, for finished reviews (clicking one opens that PR), and for PRs
+you wrote, reviewed or commented on that were merged or closed (clicking unfolds *Closed*).
 
 **Ask about a review.** Below the suggested comments, *Ask Claude Code* (or Codex, OpenCode)
 takes a question, and the agent answers from the whole context: the PR's metadata, the annotated
@@ -149,14 +168,14 @@ until the PR is reviewed again.
 | Review agent | Claude Code, Codex or OpenCode; agents that are not installed are greyed out. A line below says how locked down the picked one is |
 | What the agent sees | **Diff only** (default): description and diff, faster and cheaper; **Diff + repository**: each review checks the PR's head out, read-only, so the agent can read callers, tests and conventions, with no cost limit |
 | Cost limit per review | Claude Code only: $0.50, $1, **$2** (default), $5 or none, for reviews and questions on the diff only; with *Diff + repository* there is no limit |
-| Model | Claude: Default, Haiku, Sonnet, Opus. Codex and OpenCode use their own default; set `codex_model` / `opencode_model` in config.json for another |
+| Model | Claude: Default, Haiku, Sonnet, Opus, each the newest of its family (the recommendation box names the version used); to pin one, `"claude_model": "claude-opus-4-8"` in config.json. Codex and OpenCode use their own default; set `codex_model` / `opencode_model` in config.json for another |
 | Instructions for the agent | Your standing instructions, for every review and every question (focus, tone, stack, strictness); they cannot change the answer format. By default: *Write all review comments (summary, overall comment and inline comments) in English.* |
-| GitHub accounts | Every host `gh` is logged into, each one on or off; a host whose login fails is marked with the command that fixes it |
+| GitHub accounts | Every host `gh` is logged into, with a checkbox each and the login; a host whose login fails is marked with the command that fixes it |
 | Reviews on company hosts | Every searched host other than github.com, ticked once you allowed its code to go to the agent's provider (the first review there asks). Untick to be asked again |
 | Repositories | Every repository your review requests came from (drafts count too, even while they are hidden), grouped by owner (organisation or user), each with a checkbox and its PR count. Untick one and its PRs never show; untick an owner and none of its repositories do, also future ones. New repositories come ticked, so you miss nothing. The panel remembers repositories for 60 days after their last request, also unticked ones |
 | Panel language | English or Deutsch; comments follow the instructions, answers the language of your question |
 | Text size | A− / A+: the panel's text relative to Herdr's UI font (also `-` and `+` while the panel has the keyboard) |
-| Review new PRs automatically | A switch, off by default; never for bots' dependency updates (*Review all* does those) or hosts you did not allow |
+| Review new PRs automatically | A switch, off by default; never for bots' dependency updates (*Review n updates* does those) or hosts you did not allow |
 
 Everything else is in config.json (*More in config.json…*). Problems there (unknown keys, wrong
 types, values out of range, repo rules that don't parse) show in the status line and at the top
@@ -204,7 +223,8 @@ Mod commands, also bindable in `keys.json` (e.g. `"alt-p": "pr-center.open"`):
    in `~/.config/herdr-app/data/pr-center/state.json`. A new `headRefOid` on a reviewed or done
    PR moves it back to `NEW_OR_UPDATED` (`UPDATE`) and marks the old review stale. PRs you
    reviewed through the panel stay under *Done* for 24 h, since GitHub drops the review request
-   once you review. Closed or withdrawn PRs disappear. With `only_new_since_start`, the PRs open
+   once you review; new commits bring them back through the follow-up search, and once merged
+   or closed they move to *Closed*. Withdrawn requests disappear. With `only_new_since_start`, the PRs open
    when Herdr starts, and those a new account or repo rule brings in, do not toast and are not
    reviewed automatically; they still rank in their lanes.
 3. **Review worker.** *Review now* starts `bin/review-worker.sh` in a herdr-core terminal
@@ -235,7 +255,9 @@ and the prompt
    for Codex it is the only one. A
    JSON schema forces
    `approvable`, `summary`, `overall_comment` and `inline_comments[] {path, line, body, severity,
-   suggestion}` (`suggestion`: the line's new text, or null).
+   suggestion}` (`suggestion`: the line's new text, or null); a follow-up adds
+   `previous_comments[] {id, status, note}` and has a prompt of its own. A review or question
+   that fails says why in words (the cost limit, the turn limit, the agent's own error).
    Everything lands in `data/pr-center/jobs/<pr>-<time>/` for inspection; folders nothing refers
    to any more are removed. **The agents, each as locked down as it allows:**
    - Claude Code: `claude -p --output-format json --json-schema <schema> --strict-mcp-config
@@ -306,10 +328,10 @@ the rest is for config.json only. Changes apply on the next poll (⟳ to poll no
 | `review_timeout_minutes` | `15` | A review or question running longer is stopped |
 | `max_review_cost_usd` | `2` | Cost limit per Claude run on the diff only (`--max-budget-usd`); `0` for none. Not applied with `review_context: "repo"` |
 | `max_diff_kb` | `400` | Larger diffs are truncated (the agent is told). Lock files and generated files (`*.gen.ts`, `*.min.js`, snapshots, compiled message catalogs, code with lines over 2000 characters) do not count: the agent sees a one-line note instead of their hunks |
-| `review_prompt_file` | `null` | Your own prompt: absolute, `~/…`, or relative to the data folder. Without it, `data/pr-center/prompt.md` is used if it exists, else the built-in prompt |
+| `review_prompt_file` | `null` | Your own prompt for first reviews: absolute, `~/…`, or relative to the data folder. Without it, `data/pr-center/prompt.md` is used if it exists, else the built-in prompt. Follow-ups use their own |
 | `comment_severity_prefix` | `true` | Prefix posted comments with `**Major:**` etc. |
 | `preselect_nits` | `false` | Tick `nit` comments by default |
-| `done_retention_hours` | `24` | How long `DONE` PRs stay listed |
+| `done_retention_hours` | `24` | How long `DONE` PRs and closed PRs stay listed |
 | `notifications` / `dock_badge` | `true` / `true` | Toasts; the count on the Dock icon (macOS) |
 | `font_size_offset` | `0` | Panel text size relative to Herdr's UI font, −4 to +10 (A−/A+) |
 | `expanded_width` / `collapsed_width` | `560` / `46` | Panel widths in px; a width you drag is remembered until you change `expanded_width` |
@@ -328,8 +350,8 @@ panel or editing the config keeps it, restarting Herdr starts over.
 ## Privacy and trust
 
 The panel runs `gh` and the review agent on your machine with your credentials, and starts the
-workers with `hc`. The diff and description of a PR you review or ask about are sent to the
-agent's model provider (Anthropic for Claude Code, OpenAI for Codex, whichever you configured in
+workers with `hc`. The diff and description of a PR you review or ask about (for a follow-up also your earlier
+comments and the replies to them) are sent to the agent's model provider (Anthropic for Claude Code, OpenAI for Codex, whichever you configured in
 OpenCode). For GitHub Enterprise hosts, which usually hold a company's code, the first review
 asks before anything is sent ("Send this PR's diff and description from github.example.com to
 Anthropic?", with *Allow and review* or *Cancel*), and automatic reviews skip a host until you
