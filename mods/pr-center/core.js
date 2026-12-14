@@ -175,7 +175,46 @@ export function parseSearch(stdout, config = DEFAULT_CONFIG) {
 
 // ---- State machine ----
 
-export const emptyState = () => ({ version: 1, prs: {}, baseline: null, lastPollAt: null, lastError: null });
+export const STATE_VERSION = 1;
+export const emptyState = () => ({ version: STATE_VERSION, prs: {}, baseline: null, lastPollAt: null, lastError: null });
+
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const VALID_STATUS = new Set(Object.values(STATUS));
+
+// Reads state.json as saved by any earlier version. Entries without a usable PR or with an
+// unknown status are dropped; everything else (reviews, done, instructions, jobs) is kept as is.
+export function normalizeState(raw) {
+  const out = emptyState();
+  if (!isObject(raw)) return out;
+  if (isObject(raw.prs)) {
+    for (const [key, entry] of Object.entries(raw.prs)) {
+      if (!isObject(entry) || !isObject(entry.pr) || !VALID_STATUS.has(entry.status)) continue;
+      const { repo, number } = entry.pr;
+      if (typeof repo !== "string" || !Number.isInteger(number) || prKey(repo, number) !== key) continue;
+      out.prs[key] = {
+        ...entry,
+        key,
+        review: isObject(entry.review) ? { ...entry.review, inline_comments: Array.isArray(entry.review.inline_comments) ? entry.review.inline_comments : [] } : null,
+        job: isObject(entry.job) && typeof entry.job.dir === "string" ? entry.job : null,
+        done: isObject(entry.done) ? entry.done : null,
+        error: isObject(entry.error) ? entry.error : null,
+      };
+      // A review that was running without a job record can never finish.
+      if (out.prs[key].status === STATUS.REVIEWING && !out.prs[key].job) out.prs[key].status = STATUS.NEW_OR_UPDATED;
+    }
+  }
+  if (isObject(raw.baseline)) out.baseline = raw.baseline;
+  if (Number.isFinite(raw.lastPollAt)) out.lastPollAt = raw.lastPollAt;
+  if (isObject(raw.lastError)) out.lastError = raw.lastError;
+  return out;
+}
+
+// Job folders no entry refers to any more (left by a crash, an old state, a dropped PR).
+export function referencedJobDirs(state) {
+  const dirs = new Set();
+  for (const e of Object.values(state.prs)) for (const d of [e.job?.dir, e.review?.dir, e.error?.dir]) if (d) dirs.add(d);
+  return dirs;
+}
 
 // Untouched by the person: never reviewed, approved, or being reviewed.
 const untouched = (entry) => entry.status === STATUS.NEW_OR_UPDATED && !entry.review && !entry.done && !entry.job;

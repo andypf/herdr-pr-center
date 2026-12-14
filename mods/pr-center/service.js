@@ -67,10 +67,31 @@ class Hub {
       const text = await readMaybe(this.paths.state);
       this.stateText = text;
       try { this.state = core.normalizeState(text ? JSON.parse(text) : null); }
-      catch { this.state = core.emptyState(); }
+      catch (e) {
+        console.log(`${core.MOD}: state.json unreadable, starting empty: ${e}`);
+        this.state = core.emptyState();
+      }
       this.changed();
+      this.cleanupJobs();
     })();
     return this.loaded;
+  }
+
+  // Removes job folders and payload files nothing refers to any more. Recent ones are left
+  // alone: another window may have just started them.
+  async cleanupJobs() {
+    const names = await fs.readdir(this.paths.jobs).catch(async () => {
+      const r = await exec("ls", ["-1", this.paths.jobs]).catch(() => null);
+      return r?.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+    });
+    const used = core.referencedJobDirs(this.state);
+    const cutoff = Date.now() - 10 * 60000;
+    for (const name of names) {
+      const at = Number(/-(\d{12,})(?:\.json)?$/.exec(name)?.[1]);
+      const path = `${this.paths.jobs}/${name}`;
+      if (!Number.isFinite(at) || at > cutoff || used.has(path)) continue;
+      this.removeDir(path);
+    }
   }
 
   async reloadConfig() {

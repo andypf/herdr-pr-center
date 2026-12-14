@@ -159,6 +159,48 @@ test("prompt, schema and claude args", () => {
   assert.deepEqual(args.slice(4), ["--model", "opus", "--tools", ""]);
 });
 
+test("normalizeState keeps saved work and drops broken entries", () => {
+  const good = { key: "acme/api#7", pr: pr(), status: STATUS.READY_APPROVABLE, review: { oid: "aaa", inline_comments: [{ id: "c0" }] }, instructions: "Focus", done: null };
+  const raw = {
+    version: 1, lastPollAt: 5, baseline: { session: "s1", query: "q" },
+    prs: {
+      "acme/api#7": good,
+      "acme/api#8": { key: "acme/api#8", pr: pr({ number: 9 }), status: STATUS.NEW_OR_UPDATED },
+      "acme/api#10": { key: "acme/api#10", pr: pr({ number: 10 }), status: "BOGUS" },
+      "acme/api#11": { key: "acme/api#11", pr: pr({ number: 11 }), status: STATUS.REVIEWING, job: null },
+      "x": null,
+    },
+  };
+  const s = core.normalizeState(raw);
+  assert.deepEqual(Object.keys(s.prs).sort(), ["acme/api#11", "acme/api#7"]);
+  assert.equal(s.prs["acme/api#7"].instructions, "Focus");
+  assert.equal(s.prs["acme/api#7"].review.oid, "aaa");
+  assert.equal(s.prs["acme/api#11"].status, STATUS.NEW_OR_UPDATED, "a review without a job cannot finish");
+  assert.equal(s.lastPollAt, 5);
+  assert.deepEqual(s.baseline, { session: "s1", query: "q" });
+  assert.deepEqual(core.normalizeState(null), core.emptyState());
+  assert.deepEqual(core.normalizeState("junk"), core.emptyState());
+  // Survives a save and load round trip unchanged.
+  assert.deepEqual(core.normalizeState(JSON.parse(JSON.stringify(s))), s);
+});
+
+test("referencedJobDirs lists every folder an entry still uses", () => {
+  const s = core.emptyState();
+  s.prs.a = { key: "a", pr: pr(), status: STATUS.REVIEWING, job: { dir: "/j/1" }, review: { dir: "/j/0" } };
+  s.prs.b = { key: "b", pr: pr(), status: STATUS.NEW_OR_UPDATED, error: { dir: "/j/2" } };
+  assert.deepEqual([...core.referencedJobDirs(s)].sort(), ["/j/0", "/j/1", "/j/2"]);
+});
+
+test("every core function the view and service call exists", async () => {
+  const fs = await import("node:fs");
+  for (const file of ["main.js", "service.js"]) {
+    const src = fs.readFileSync(new URL(`../mods/pr-center/${file}`, import.meta.url), "utf8");
+    for (const m of src.matchAll(/(?<![./])\bcore\.([A-Za-z_][A-Za-z0-9_]*)\b(?!["'])/g)) {
+      assert.ok(m[1] in core, `${file} uses core.${m[1]}, which core.js does not export`);
+    }
+  }
+});
+
 test("helpers", () => {
   assert.equal(core.safeKey("acme/api#7"), "acme_api_7");
   assert.equal(core.ago(0, 90_000), "1m");
