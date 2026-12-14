@@ -49,6 +49,8 @@ class Hub {
     this.badge = undefined;
     this.stateText = null;
     this.configText = null;
+    this.configError = null;
+    this.configWarnings = [];
     this.saving = Promise.resolve();
   }
 
@@ -109,6 +111,7 @@ class Hub {
       const raw = JSON.parse(text);
       this.config = core.normalizeConfig(raw);
       this.configError = null;
+      this.configWarnings = core.configWarnings(raw);
       // Settings added by a newer version show up in the file, next to the person's own values.
       const missing = Object.keys(core.DEFAULT_CONFIG).filter((k) => !(k in raw));
       if (missing.length && raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -133,6 +136,7 @@ class Hub {
         this.configText = next;
         this.config = core.normalizeConfig(JSON.parse(next));
         this.configError = null;
+        this.configWarnings = core.configWarnings(JSON.parse(next));
         this.changed();
         return;
       } catch { /* written meanwhile: read again */ }

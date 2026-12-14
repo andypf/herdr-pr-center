@@ -76,7 +76,7 @@ export default class PrCenter extends View {
     if (checking()) return;
     cx.spawn(async (cx) => {
       await this.hub.load();
-      if (!this.typing) this.standingArea.set_value(this.hub.config.review_instructions);
+      this.fillSettingsFields();
       cx.notify();
     });
     cx.timer.every(1000, (cx) => this.hub.tick(this.copy, cx));
@@ -187,6 +187,17 @@ export default class PrCenter extends View {
   makeStandingField() {
     this.standingArea = this.textArea(this.t.instr_standing_placeholder, "",
       (v) => { if (v !== this.hub.config.review_instructions) this.hub.setConfig({ review_instructions: v }); });
+    this.reposArea = this.textArea(this.t.set_repos_placeholder, "", (v) => {
+      const list = core.parseRepoList(v);
+      if (JSON.stringify(list) !== JSON.stringify(this.hub.config.repos)) this.hub.setConfig({ repos: list });
+    });
+  }
+
+  // The settings fields show config.json as it is now (it may have been edited by hand).
+  fillSettingsFields() {
+    if (this.typing) return;
+    this.standingArea.set_value(this.hub.config.review_instructions);
+    this.reposArea.set_value(this.hub.config.repos.join("\n"));
   }
 
   saveDraft() {
@@ -334,7 +345,7 @@ export default class PrCenter extends View {
 
   openSettings(cx) {
     if (this.page === "settings") { this.page = this.prevPage ?? "list"; }
-    else { this.prevPage = this.page; this.page = "settings"; }
+    else { this.prevPage = this.page; this.page = "settings"; this.fillSettingsFields(); }
     this.armed = null;
     cx.notify();
   }
@@ -355,6 +366,9 @@ export default class PrCenter extends View {
         .on_mouse_down("left", stop).on_click(() => h.openConfig()).child(filter))
       .when(Boolean(err), (el) => el.child(div().text_color(t.ansi1).child(`${this.t.err_gh} (${err.message})`)))
       .when(Boolean(h.configError), (el) => el.child(div().text_color(t.ansi1).child(h.configError)))
+      .when(!h.configError && (h.configWarnings?.length ?? 0) > 0, (el) => el.child(div().id("prc-warn").text_color(t.blocked ?? t.ansi3).truncate().cursor_pointer()
+        .on_mouse_down("left", stop).on_click((_e, cx) => { if (this.page !== "settings") this.openSettings(cx); })
+        .child(`⚠ ${this.t.config_warnings(h.configWarnings.length)}: ${h.configWarnings[0]}`)))
       .when(Boolean(notice), (el) => el.child(div().text_color(notice.level === "error" ? t.ansi1 : notice.level === "success" ? t.ansi2 : t.muted).child(notice.text)));
   }
 
@@ -574,28 +588,52 @@ export default class PrCenter extends View {
     const set = (patch) => h.setConfig(patch);
     const chips = (prefix, options, value, pick) => h_flex().w_full().gap(6).flex_wrap()
       .children(options.map((o, i) => this.chip(t, `${prefix}-${i}`, o.label, o.value === value, () => pick(o.value))));
-    const models = core.MODELS.map((m) => ({ value: m.id, label: m.label }));
-    if (c.claude_model && !models.some((m) => m.value === c.claude_model)) models.push({ value: c.claude_model, label: s.set_model_custom(c.claude_model) });
+    // Values set in config.json that no chip offers still show, as "Custom: …".
+    const withCustom = (options, value, label = (v) => s.set_model_custom(v)) =>
+      value !== null && value !== undefined && !options.some((o) => o.value === value) ? [...options, { value, label: label(value) }] : options;
     const onOff = (key) => chips(`set-${key}`, [{ value: true, label: s.on }, { value: false, label: s.off }], c[key], (v) => set({ [key]: v }));
+    const toggleRow = (key, title) => this.settingRow(t, title, onOff(key));
     const base = Number(settings().ui_font_size) || 13;
+    const agents = [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }];
+    if (c.agent === "command" || c.agent_command.length) agents.push({ value: "command", label: s.set_agent_command(core.agentLabel({ ...c, agent: "command" })) });
+    const models = core.MODELS.map((m) => ({ value: m.id, label: m.label }));
+    const usd = (v) => `$${Number.isInteger(v) ? v : v.toFixed(2)}`;
+    const budgets = [0.5, 1, 2, 5].map((v) => ({ value: v, label: usd(v) })).concat({ value: 0, label: s.set_budget_none });
+    const polls = [30, 45, 60, 120, 300].map((v) => ({ value: v, label: v < 60 ? `${v} s` : `${v / 60} min` }));
+    const warnings = h.configWarnings ?? [];
     const content = v_flex().w_full().p(14).gap(18)
       .child(div().text_size(this.s.h1).font_semibold().child(s.settings_title))
-      .child(this.settingRow(t, s.set_model,
-        chips("set-model", models, c.claude_model, (v) => set({ claude_model: v })), s.set_model_hint(c.claude_model)))
+      .when(warnings.length > 0, (el) => el.child(v_flex().w_full().p(8).gap(3).rounded(7).bg(alpha(t.blocked ?? t.ansi3, "1a"))
+        .border_1().border_color(alpha(t.blocked ?? t.ansi3, "55")).text_size(this.s.small).text_color(t.blocked ?? t.ansi3)
+        .child(div().font_semibold().child(s.config_warnings(warnings.length)))
+        .children(warnings.map((w) => div().child(w)))))
+      .child(this.settingRow(t, s.set_agent, chips("set-agent", agents, c.agent, (v) => set({ agent: v })), core.agentSummary(c)))
+      .when(c.agent === "claude", (el) => el
+        .child(this.settingRow(t, s.set_model, chips("set-model", withCustom(models, c.claude_model), c.claude_model, (v) => set({ claude_model: v })), s.set_model_hint(c.claude_model)))
+        .child(this.settingRow(t, s.set_budget, chips("set-budget", withCustom(budgets, c.max_review_cost_usd, usd), c.max_review_cost_usd, (v) => set({ max_review_cost_usd: v })), s.set_budget_hint)))
+      .when(c.agent === "codex", (el) => el.child(this.settingRow(t, s.set_model_codex, div().text_size(this.s.text).text_color(t.muted)
+        .child(c.codex_model ?? s.set_model_codex_default), s.set_model_codex_hint)))
       .child(this.settingRow(t, s.instr_standing, this.field(t, "prc-instr-standing", this.standingArea), null))
+      .child(this.settingRow(t, s.set_repos_title, this.field(t, "prc-repos", this.reposArea), s.set_repos_hint))
+      .child(this.settingRow(t, s.set_review_language, chips("set-rl", withCustom(["English", "German"].map((v) => ({ value: v, label: v })), c.review_language, (v) => v),
+        c.review_language, (v) => set({ review_language: v }))))
+      .child(this.settingRow(t, s.set_ui_language, chips("set-ui", [{ value: "en", label: "English" }, { value: "de", label: "Deutsch" }],
+        c.ui_language, (v) => set({ ui_language: v }))))
+      .child(this.settingRow(t, s.set_poll, chips("set-poll", withCustom(polls, c.poll_interval_seconds, (v) => `${v} s`), c.poll_interval_seconds, (v) => set({ poll_interval_seconds: v }))))
+      .child(toggleRow("only_new_since_start", s.set_only_new))
+      .child(toggleRow("auto_review", s.set_auto_review))
+      .when(c.auto_review, (el) => el.child(this.settingRow(t, s.set_parallel,
+        chips("set-par", withCustom([1, 2, 3, 4].map((v) => ({ value: v, label: String(v) })), c.max_parallel_reviews, String), c.max_parallel_reviews, (v) => set({ max_parallel_reviews: v })))))
+      .child(toggleRow("include_drafts", s.set_drafts))
+      .child(toggleRow("preselect_nits", s.set_nits))
+      .child(toggleRow("comment_severity_prefix", s.set_severity_prefix))
+      .child(toggleRow("notifications", s.set_notifications))
+      .child(toggleRow("dock_badge", s.set_dock_badge))
       .child(this.settingRow(t, s.set_font, h_flex().gap(6)
         .child(this.chip(t, "set-font-down", "A−", false, () => this.fontBy(-1)))
         .child(this.chip(t, "set-font-reset", "Herdr", c.font_size_offset === 0, () => set({ font_size_offset: 0 })))
         .child(this.chip(t, "set-font-up", "A+", false, () => this.fontBy(1))),
-        s.set_font_hint(base, c.font_size_offset)))
-      .child(this.settingRow(t, s.set_review_language, chips("set-rl", ["English", "German"].map((v) => ({ value: v, label: v })),
-        c.review_language, (v) => set({ review_language: v }))))
-      .child(this.settingRow(t, s.set_ui_language, chips("set-ui", [{ value: "en", label: "English" }, { value: "de", label: "Deutsch" }],
-        c.ui_language, (v) => set({ ui_language: v }))))
-      .child(this.settingRow(t, s.set_only_new, onOff("only_new_since_start")))
-      .child(this.settingRow(t, s.set_auto_review, onOff("auto_review")))
-      .child(this.settingRow(t, s.set_repos(c.repos.length), div().w_full().text_size(this.s.text).text_color(t.muted)
-        .child(c.repos.length ? c.repos.join(", ") : "—")));
+        s.set_font_hint(base, c.font_size_offset)));
     return v_flex().flex_1().min_h(0)
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("prc-settings-page").absolute().inset_0().overflow_y_scroll().child(content))

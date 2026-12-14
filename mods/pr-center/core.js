@@ -136,6 +136,39 @@ export function effectiveQuery(config) {
   return { query: config.search_query.trim(), limit: 100 };
 }
 
+// What normalizeConfig had to ignore or change in the person's config.json, as short English
+// notes for the status line ("poll_interval_seconds: 5 is below 15, using 15").
+export function configWarnings(raw) {
+  if (!isObject(raw)) return [];
+  const out = [];
+  const c = normalizeConfig(raw);
+  for (const [key, value] of Object.entries(raw)) {
+    if (!(key in DEFAULT_CONFIG)) { out.push(`${key}: unknown setting, ignored`); continue; }
+    const def = DEFAULT_CONFIG[key];
+    const typeOk = def === null ? value === null || typeof value === "string"
+      : Array.isArray(def) ? Array.isArray(value) && value.every((v) => typeof v === "string")
+      : typeof value === typeof def;
+    if (!typeOk) { out.push(`${key}: expected ${Array.isArray(def) ? "a list of strings" : def === null ? "a string or null" : `a ${typeof def}`}, using the default`); continue; }
+    if (typeof def === "number" && value !== c[key]) out.push(`${key}: ${value} is out of range, using ${c[key]}`);
+  }
+  if (typeof raw.ui_language === "string" && raw.ui_language !== c.ui_language) out.push(`ui_language: "${raw.ui_language}" is not en or de, using en`);
+  if (typeof raw.agent === "string" && raw.agent !== c.agent) out.push(`agent: "${raw.agent}" is not ${AGENTS.join(", ")}, using claude`);
+  if (Array.isArray(raw.repos)) {
+    const bad = raw.repos.filter((r) => typeof r === "string" && !REPO_PATTERN.test(r.trim()));
+    if (bad.length) out.push(`repos: ignored ${bad.map((r) => `"${r}"`).join(", ")} (use owner/repo, owner/* or -owner/repo)`);
+  }
+  if (!c.allow_tools) {
+    const dropped = [...filterArgs(c.claude_extra_args, CLAUDE_UNSAFE).dropped, ...filterArgs(c.codex_extra_args, CODEX_UNSAFE).dropped];
+    if (dropped.length) out.push(`extra args: ${dropped.join(" ")} dropped (they would give the reviewer tools; set allow_tools to allow)`);
+  }
+  if (c.agent === "command" && !c.agent_command.length) out.push("agent_command: empty, reviews cannot start");
+  if (!/review-requested:/.test(c.search_query)) out.push("search_query: without review-requested:, reviewed PRs do not leave the list");
+  return out;
+}
+
+// Repo rules as typed in the panel: one per line or separated by commas or spaces.
+export const parseRepoList = (text) => String(text ?? "").split(/[\s,]+/).map((r) => r.trim()).filter(Boolean);
+
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(n) ? n : lo));
 
 export const prKey = (repo, number) => `${repo}#${number}`;
@@ -491,6 +524,14 @@ export function agentArgv(config, schemaPath) {
 }
 
 const baseName = (cmd) => String(cmd ?? "").split("/").pop();
+
+// A short form of the command line for the settings page.
+export function agentSummary(config) {
+  const tools = config.allow_tools ? " (tools allowed)" : "";
+  if (config.agent === "codex") return `${config.codex_command} exec ${config.allow_tools ? "" : "--sandbox read-only "}${config.codex_model ? `--model ${config.codex_model} ` : ""}…${tools}`;
+  if (config.agent === "command") return config.agent_command.join(" ") || "agent_command is empty";
+  return `${config.claude_command} -p ${config.allow_tools ? "" : "--tools \"\" "}${config.claude_model ? `--model ${config.claude_model} ` : ""}…${tools}`;
+}
 
 export function agentLabel(config) {
   if (config.agent === "codex") return "Codex";

@@ -264,6 +264,24 @@ test("every core function the view and service call exists", async () => {
   }
 });
 
+test("configWarnings says what was ignored or changed", () => {
+  const w = core.configWarnings({
+    poll_interval_seconds: 5, auto_review: "yes", colour: "red", ui_language: "fr", repos: ["acme/*", "bad rule"],
+    claude_extra_args: ["--tools", "Bash"], search_query: "is:pr is:open author:@me",
+  });
+  const has = (re) => assert.ok(w.some((x) => re.test(x)), `missing warning ${re}: ${w.join(" | ")}`);
+  has(/poll_interval_seconds: 5 is out of range, using 15/);
+  has(/auto_review: expected a boolean/);
+  has(/colour: unknown setting/);
+  has(/ui_language: "fr"/);
+  has(/repos: ignored "bad rule"/);
+  has(/--tools Bash dropped/);
+  has(/search_query: without review-requested/);
+  assert.deepEqual(core.configWarnings(core.DEFAULT_CONFIG), []);
+  assert.deepEqual(core.configWarnings({ ...core.DEFAULT_CONFIG, claude_extra_args: ["--tools", ""] }), [], "the 0.1.0 default is fine");
+  assert.deepEqual(core.parseRepoList(" acme/*\n tools/cli, -acme/legacy  "), ["acme/*", "tools/cli", "-acme/legacy"]);
+});
+
 test("helpers", () => {
   assert.equal(core.safeKey("acme/api#7"), "acme_api_7");
   assert.equal(core.ago(0, 90_000), "1m");
