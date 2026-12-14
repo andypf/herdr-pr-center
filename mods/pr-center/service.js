@@ -1,7 +1,7 @@
 // The PR Center's engine: config and state files, the GitHub poller, review jobs and
 // posting reviews. One Hub per source version is shared by every copy of the view; one copy at a
 // time leads (polls and watches jobs), the others only draw.
-import { exec, readTextFile, writeTextFile, appHome, home, notify, setBadge, window as appWindow } from "herdr";
+import { exec, hc, readTextFile, writeTextFile, appHome, home, notify, setBadge, run, window as appWindow } from "herdr";
 import * as fs from "fs/promises";
 import * as core from "./core.js";
 import { strings } from "./strings.js";
@@ -290,24 +290,22 @@ class Hub {
       await fs.mkdir(dir, { recursive: true });
       const template = await this.promptTemplate();
       const prInstructions = String(entry.instructions ?? "").trim();
-      await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(this.config, template, prInstructions), null);
       const c = this.config;
-      const args = [
-        "-c", 'nohup sh "$0" "$@" </dev/null >/dev/null 2>&1 &',
-        this.paths.worker, dir, entry.pr.url, c.gh_command, c.claude_command, String(Math.round(c.max_diff_kb * 1024)),
-        ...core.claudeArgs(c),
-      ];
-      const r = await exec("sh", args);
-      if (r.code !== 0) throw new Error(lastLine(r.stderr) || "could not start the review worker");
+      const schema = `${dir}/schema.json`;
+      const argv = core.agentArgv(c, schema);
+      await writeTextFile(schema, JSON.stringify(core.REVIEW_SCHEMA, null, 2), null);
+      await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(c, template, prInstructions), null);
+      const worker = [this.paths.worker, dir, entry.pr.url, c.gh_command, String(Math.round(c.max_diff_kb * 1024)), ...argv];
+      const terminal = await this.launch(dir, worker);
       const current = this.state.prs[key] ?? entry;
       this.patchEntry(key, {
         status: STATUS.REVIEWING,
         older: false, // working on it brings it up
         error: null,
         job: {
-          dir, startedAt: Date.now(), oid: current.pr.headRefOid, prevStatus: current.status,
-          model: this.config.claude_model,
-          instructions: { standing: Boolean(this.config.review_instructions.trim()), pr: prInstructions },
+          dir, terminal, startedAt: Date.now(), oid: current.pr.headRefOid, prevStatus: current.status,
+          agent: core.agentLabel(c), model: core.agentModel(c),
+          instructions: { standing: Boolean(c.review_instructions.trim()), pr: prInstructions },
         },
       });
     } catch (e) {
@@ -317,6 +315,21 @@ class Hub {
       delete this.busy[key];
       this.changed();
     }
+  }
+
+  // Runs the worker in a herdr-core terminal: it outlives the panel and the window, can be
+  // stopped with `hc kill`, and is gone once it exits (--rm). Without a usable core it falls
+  // back to a detached process (an `exec` would end with this copy and is capped at 10 minutes).
+  async launch(dir, worker) {
+    const name = `prc-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+    const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", dir, "--", "sh", ...worker]).catch((e) => ({ code: 1, stderr: String(e) }));
+    if (r.code === 0) {
+      try { return JSON.parse(r.stdout).address ?? name; } catch { return name; }
+    }
+    console.log(`${core.MOD}: hc run failed (${lastLine(r.stderr)}), starting the worker detached`);
+    const d = await exec("sh", ["-c", 'nohup sh "$0" "$@" </dev/null >/dev/null 2>&1 &', ...worker]);
+    if (d.code !== 0) throw new Error(lastLine(d.stderr) || "could not start the review worker");
+    return null;
   }
 
   async promptTemplate() {
@@ -339,7 +352,7 @@ class Hub {
     if (code === null || code.trim() === "") {
       const age = Date.now() - startedAt;
       if (age > this.config.review_timeout_minutes * 60000) {
-        await this.killJob(dir);
+        await this.killJob(entry.job);
         return this.failJob(entry.key, this.t.err_timeout);
       }
       if (age > ORPHAN_GRACE_MS) {
@@ -351,20 +364,22 @@ class Hub {
       return;
     }
     const status = Number(code.trim());
+    const agent = entry.job.agent ?? "agent";
     if (status !== 0) {
       const reason = core.WORKER_EXIT[status];
-      const err = await readMaybe(`${dir}/${reason?.startsWith("gh_view") ? "gh-view" : reason?.startsWith("gh_diff") ? "gh-diff" : "claude"}.err`);
-      const out = reason ? "" : lastLine(await readMaybe(`${dir}/claude.json`));
-      const message = [reason ? this.t.err_worker[reason] : `claude exited with ${status}`, lastLine(err) || out].filter(Boolean).join(": ");
+      const errFile = { gh_view: "gh-view.err", gh_diff: "gh-diff.err" }[reason] ?? "agent.err";
+      const err = await readMaybe(`${dir}/${errFile}`);
+      const out = reason ? "" : lastLine(await readMaybe(`${dir}/agent.out`));
+      const message = [reason ? this.t.err_worker[reason] : `${agent} exited with ${status}`, lastLine(err) || out].filter(Boolean).join(": ");
       return this.failJob(entry.key, message);
     }
-    const text = await readMaybe(`${dir}/claude.json`);
+    const text = await readMaybe(`${dir}/agent.out`);
     let review, envelope = null;
     try {
-      review = core.parseClaudeOutput(text ?? "");
+      review = core.parseAgentOutput(text ?? "");
       try { envelope = JSON.parse(text); } catch { /* plain text answer */ }
     } catch (e) {
-      return this.failJob(entry.key, `${this.t.err_parse}: ${e.message}`);
+      return this.failJob(entry.key, `${this.t.err_parse(agent)}: ${e.message}`);
     }
     const diff = await readMaybe(`${dir}/diff.patch`);
     const anchored = core.anchorComments(review, diff);
@@ -381,6 +396,7 @@ class Hub {
       dir,
       stale,
       cost: typeof envelope?.total_cost_usd === "number" ? envelope.total_cost_usd : null,
+      agent: entry.job.agent ?? null,
       // Claude Code reports the models it used; the first is the one that answered.
       model: Object.keys(envelope?.modelUsage ?? {})[0] ?? entry.job.model ?? null,
       instructions: entry.job.instructions ?? null,
@@ -406,14 +422,16 @@ class Hub {
     if (this.config.notifications) notify({ title: this.t.toast_review_failed, body: `${key}: ${message}`, level: "error" });
   }
 
-  async killJob(dir) {
-    const pid = (await readMaybe(`${dir}/pid`))?.trim();
+  async killJob(job) {
+    if (!job) return;
+    if (job.terminal) await hc(["kill", job.terminal]).catch(() => {});
+    const pid = (await readMaybe(`${job.dir}/pid`))?.trim();
     if (pid) await exec("sh", ["-c", 'pkill -TERM -P "$1" 2>/dev/null; kill -TERM "$1" 2>/dev/null; true', "kill", pid]).catch(() => {});
   }
 
   dropJob(entry) {
     if (!entry) return;
-    if (entry.job?.dir) this.killJob(entry.job.dir).then(() => this.removeDir(entry.job.dir));
+    if (entry.job?.dir) this.killJob(entry.job).then(() => this.removeDir(entry.job.dir));
     if (entry.review?.dir) this.removeDir(entry.review.dir);
     delete this.bodies[entry.key];
   }
@@ -517,6 +535,15 @@ class Hub {
     } catch {
       return lastLine(r.stderr) || lastLine(r.stdout) || `gh exited with ${r.code}`;
     }
+  }
+
+  // Opens an interactive agent in a new Herdr tab, in the review's folder (diff, metadata), with
+  // the review as its first message.
+  discuss(key) {
+    const entry = this.state.prs[key];
+    const dir = entry?.review?.dir;
+    if (!dir) return;
+    run("tab.new", { name: `review ${core.repoName(entry.pr.repo)}#${entry.pr.number}`, folder: dir, argv: core.discussArgv(this.config), task: core.discussPrompt(entry) });
   }
 
   openUrl(url) {

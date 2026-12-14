@@ -1,31 +1,32 @@
 #!/bin/sh
-# Non-interactive Claude review worker for herdr-pr-center.
+# Non-interactive review worker for herdr-pr-center.
 #
-# Usage: review-worker.sh <job-dir> <pr-url> <gh> <claude> <max-diff-bytes> [claude args...]
+# Usage: review-worker.sh <job-dir> <pr-url> <gh> <max-diff-bytes> <agent> [agent args...]
 #
-# The mod writes instructions.md into <job-dir> and starts this script detached (nohup), so a
+# The mod writes instructions.md and schema.json into <job-dir> and starts this script in a
+# herdr-core terminal (`hc run --bg`), or detached with nohup when hc is not available, so a
 # review survives the panel reloading or closing. Everything lands in <job-dir>:
 #   pid             this script's pid
 #   pr.json         gh pr view output
 #   diff.patch      gh pr diff output
-#   diff.annotated  the diff with new-file line numbers in a left column (what Claude sees)
-#   prompt.txt      instructions + metadata + annotated diff, fed to claude on stdin
-#   claude.json     claude -p --output-format json output
+#   diff.annotated  the diff with new-file line numbers in a left column (what the agent sees)
+#   prompt.txt      instructions + metadata + annotated diff, fed to the agent on stdin
+#   agent.out       the agent's answer (stdout)
 #   *.err           stderr of each step
 #   code            the exit status, written last; the mod waits for this file
-# Exit codes: 10 gh pr view failed, 11 gh pr diff failed, 12 claude not found, 13 empty diff,
-# anything else is claude's own exit status.
+# Exit codes: 10 gh pr view failed, 11 gh pr diff failed, 12 agent not found, 13 empty diff,
+# anything else is the agent's own exit status.
 
 set -u
 
 job=$1
 url=$2
 gh=$3
-claude=$4
-max_bytes=$5
+max_bytes=$4
+agent=$5
 shift 5
 
-# Finder-launched apps can miss the login shell's PATH; add the usual install folders.
+# Finder-launched apps and herdr-core can miss the login shell's PATH; add the usual folders.
 PATH="$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
 
@@ -37,8 +38,8 @@ finish() {
   exit "$1"
 }
 
-command -v "$claude" > /dev/null 2>&1 || {
-  echo "'$claude' was not found on PATH" > claude.err
+command -v "$agent" > /dev/null 2>&1 || {
+  echo "'$agent' was not found on PATH" > agent.err
   finish 12
 }
 
@@ -79,5 +80,5 @@ size=$(wc -c < diff.annotated | tr -d ' ')
   fi
 } > prompt.txt
 
-"$claude" -p "$@" < prompt.txt > claude.json 2> claude.err
+"$agent" "$@" < prompt.txt > agent.out 2> agent.err
 finish $?

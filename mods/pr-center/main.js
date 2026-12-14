@@ -120,6 +120,7 @@ export default class PrCenter extends View {
       const entry = this.page === "detail" ? this.hub.state.prs[this.openKey] : null;
       if (entry?.review) this.submit(entry.key, command, cx);
     } else if (command === "settings") this.openSettings(cx);
+    else if (command === "discuss") { if (this.page === "detail" && this.openKey) this.hub.discuss(this.openKey); }
     else if (command === "older") this.toggleOlder(cx);
     else if (command === "font_larger") this.fontBy(1);
     else if (command === "font_smaller") this.fontBy(-1);
@@ -250,6 +251,7 @@ export default class PrCenter extends View {
       else if (k === "a" && entry.review) this.submit(entry.key, "approve", cx);
       else if (k === "c" && entry.review) this.submit(entry.key, "comment", cx);
       else if (k === "o") this.hub.openUrl(entry.pr.url);
+      else if (k === "d" && entry.review?.dir) this.hub.discuss(entry.key);
       else if (k === "r") this.hub.refresh();
       else return;
     }
@@ -434,9 +436,9 @@ export default class PrCenter extends View {
     const box = v_flex().w_full().p(10).gap(4).rounded(8).bg(alpha(color, "14")).border_1().border_color(alpha(color, "55"))
       .child(h_flex().gap(8).items_center()
         .child(div().text_color(color).font_semibold().text_size(this.s.body).child(`${r?.approvable ? "✓" : r ? "✎" : "•"} ${text}`)))
-      .when(entry.status === STATUS.REVIEWING, (el) => el.child(div().text_size(this.s.small).text_color(t.muted).child(this.t.reviewing_hint)))
+      .when(entry.status === STATUS.REVIEWING, (el) => el.child(div().text_size(this.s.small).text_color(t.muted).child(this.t.reviewing_hint(entry.job?.agent ?? core.agentLabel(this.hub.config)))))
       .when(Boolean(r) && entry.status !== STATUS.REVIEWING, (el) => el.child(div().text_size(this.s.small).text_color(t.dim)
-        .child(this.t.reviewed_ago(core.ago(r.at), r.cost ? r.cost.toFixed(2) : null, r.model))))
+        .child(this.t.reviewed_ago(core.ago(r.at), r.cost ? r.cost.toFixed(2) : null, r.model, r.agent))))
       .when(Boolean(r && (r.instructions?.standing || r.instructions?.pr)) && entry.status !== STATUS.REVIEWING, (el) => el.child(
         div().text_size(this.s.small).text_color(t.dim).child(this.t.instr_used_prefix + this.t.instr_used(r.instructions.standing, r.instructions.pr))));
     return entry.status === STATUS.REVIEWING ? box.loop("opacity", { from: 0.6, to: 1, period: 1600 }) : box;
@@ -479,6 +481,9 @@ export default class PrCenter extends View {
     }
     if ([STATUS.READY_APPROVABLE, STATUS.READY_CHANGES_NEEDED, STATUS.DONE].includes(entry.status)) {
       out.push(this.button(t, "prc-rereview", s.review_again, (cx) => this.review(key, cx), { disabled }));
+    }
+    if (r?.dir && entry.status !== STATUS.REVIEWING) {
+      out.push(this.button(t, "prc-discuss", s.discuss(core.discussLabel(this.hub.config)), () => this.hub.discuss(key)));
     }
     out.push(this.button(t, "prc-open", s.open_github, () => this.hub.openUrl(entry.pr.url)));
     out.push(this.button(t, "prc-back", s.back, (cx) => this.back(cx)));

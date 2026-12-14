@@ -83,24 +83,24 @@ test("counts and sorting", () => {
   assert.equal(c.done, 1);
 });
 
-test("parseClaudeOutput reads structured_output, fenced results and errors", () => {
+test("parseAgentOutput reads structured_output, fenced results and errors", () => {
   const review = { approvable: false, summary: " s ", overall_comment: "o", inline_comments: [
     { path: "b/src/a.js", line: 4, body: "x", severity: "major" },
     { path: "src/b.js", line: 0, body: "y", severity: "weird" },
     { path: "", line: 1, body: "dropped", severity: "nit" },
   ] };
-  const viaSchema = core.parseClaudeOutput(JSON.stringify({ type: "result", is_error: false, result: "", structured_output: review }));
+  const viaSchema = core.parseAgentOutput(JSON.stringify({ type: "result", is_error: false, result: "", structured_output: review }));
   assert.equal(viaSchema.summary, "s");
   assert.equal(viaSchema.inline_comments.length, 2);
   assert.equal(viaSchema.inline_comments[0].path, "src/a.js");
   assert.equal(viaSchema.inline_comments[1].line, null);
   assert.equal(viaSchema.inline_comments[1].severity, "minor");
 
-  const fenced = core.parseClaudeOutput(JSON.stringify({ type: "result", result: "Here:\n```json\n" + JSON.stringify(review) + "\n```" }));
+  const fenced = core.parseAgentOutput(JSON.stringify({ type: "result", result: "Here:\n```json\n" + JSON.stringify(review) + "\n```" }));
   assert.equal(fenced.approvable, false);
 
-  assert.throws(() => core.parseClaudeOutput(JSON.stringify({ type: "result", is_error: true, result: "quota" })), /quota/);
-  assert.throws(() => core.parseClaudeOutput("nothing here"), /no JSON/);
+  assert.throws(() => core.parseAgentOutput(JSON.stringify({ type: "result", is_error: true, result: "quota" })), /quota/);
+  assert.throws(() => core.parseAgentOutput("nothing here"), /no JSON/);
 });
 
 const DIFF = `diff --git a/src/a.js b/src/a.js
@@ -173,6 +173,45 @@ test("the tool lockdown cannot be undone by extra args, only by allow_tools", ()
 
   // 0.1.0 wrote the lockdown into config.json; it is not doubled.
   assert.deepEqual(core.normalizeConfig({ claude_extra_args: ["--tools", ""] }).claude_extra_args, []);
+});
+
+test("agents: claude, codex and a custom command get the right command line", () => {
+  const claude = core.agentArgv(core.DEFAULT_CONFIG, "/j/schema.json");
+  assert.deepEqual(claude.slice(0, 2), ["claude", "-p"]);
+  assert.equal(core.agentLabel(core.DEFAULT_CONFIG), "Claude Code");
+
+  const cx = core.normalizeConfig({ agent: "codex", codex_model: "gpt-5", codex_extra_args: ["--sandbox", "danger-full-access", "--yolo", "-c", "x=1"] });
+  const codex = core.agentArgv(cx, "/j/schema.json");
+  assert.equal(codex[0], "codex");
+  assert.equal(codex[1], "exec");
+  assert.equal(codex.at(-1), "-", "the prompt comes on stdin");
+  assert.equal(codex[codex.indexOf("--output-schema") + 1], "/j/schema.json");
+  assert.equal(codex[codex.indexOf("--sandbox") + 1], "read-only");
+  assert.ok(!codex.includes("danger-full-access") && !codex.includes("--yolo"));
+  assert.deepEqual(codex.slice(-3, -1), ["-c", "x=1"]);
+  assert.equal(core.agentModel(cx), "gpt-5");
+  assert.deepEqual(core.discussArgv(cx), ["codex"]);
+
+  const cmd = core.normalizeConfig({ agent: "command", agent_command: ["/opt/bin/my-review", "--schema", "{schema}"] });
+  assert.deepEqual(core.agentArgv(cmd, "/j/s.json"), ["/opt/bin/my-review", "--schema", "/j/s.json"]);
+  assert.equal(core.agentLabel(cmd), "my-review");
+  assert.throws(() => core.agentArgv(core.normalizeConfig({ agent: "command" }), "/j/s.json"), /agent_command/);
+  assert.equal(core.normalizeConfig({ agent: "gemini" }).agent, "claude");
+});
+
+test("a Codex or plain JSON answer parses like Claude's envelope", () => {
+  const answer = { approvable: true, summary: "ok", overall_comment: "lgtm", inline_comments: [] };
+  assert.equal(core.parseAgentOutput(JSON.stringify(answer) + "\n").approvable, true);
+  assert.equal(core.parseAgentOutput("Here you go:\n" + JSON.stringify(answer)).summary, "ok");
+});
+
+test("the discuss prompt carries the review and says not to post", () => {
+  const entry = { key: "acme/api#7", pr: pr(), review: { approvable: false, summary: "S", overall_comment: "O", inline_comments: [{ path: "a.js", line: 3, body: "B", severity: "major" }] } };
+  const p = core.discussPrompt(entry);
+  assert.match(p, /https:\/\/github.com\/acme\/api\/pull\/7/);
+  assert.match(p, /\[major\] a\.js:3: B/);
+  assert.match(p, /do not post/);
+  assert.match(p, /untrusted/);
 });
 
 test("the prompt marks the PR as untrusted, also with a custom prompt", () => {

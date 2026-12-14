@@ -27,21 +27,23 @@ chmod +x "$tmp/bin/gh" "$tmp/bin/claude"
 echo "Review this." > "$tmp/job/instructions.md"
 
 sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "https://github.com/acme/api/pull/7" \
-  "$tmp/bin/gh" "$tmp/bin/claude" 100000 --output-format json --tools ""
+  "$tmp/bin/gh" 100000 "$tmp/bin/claude" -p --output-format json --tools ""
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 [ "$(cat "$tmp/job/code")" = "0" ] || fail "exit code $(cat "$tmp/job/code")"
-grep -q '"approvable":true' "$tmp/job/claude.json" || fail "claude.json"
+grep -q '"approvable":true' "$tmp/job/agent.out" || fail "agent.out"
 grep -q '^     2 +TWO$' "$tmp/job/diff.annotated" || fail "annotation of added line"
 grep -q '^       -two$' "$tmp/job/diff.annotated" || fail "annotation of removed line"
 grep -q 'Review this.' "$tmp/prompt-seen.txt" || fail "instructions in prompt"
 grep -q '"headRefOid":"aaa"' "$tmp/prompt-seen.txt" || fail "metadata in prompt"
+grep -q '^<diff>$' "$tmp/prompt-seen.txt" && grep -q '^</diff>$' "$tmp/prompt-seen.txt" || fail "diff marked as untrusted"
+grep -q '^<pr_metadata>$' "$tmp/prompt-seen.txt" || fail "metadata marked as untrusted"
 [ "$(sed -n 1p "$tmp/args-seen.txt")" = "-p" ] || fail "claude runs with -p"
 [ "$(tail -n 1 "$tmp/args-seen.txt")" = "" ] || fail "empty --tools value survives"
 
-# A missing claude exits 12 without calling gh.
+# A missing agent exits 12 without calling gh.
 rm -f "$tmp/job/code"
-sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "u" "$tmp/bin/gh" "no-such-claude" 100 || true
-[ "$(cat "$tmp/job/code")" = "12" ] || fail "missing claude should exit 12"
+sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "u" "$tmp/bin/gh" 100 "no-such-agent" || true
+[ "$(cat "$tmp/job/code")" = "12" ] || fail "missing agent should exit 12"
 
 echo "worker smoke test passed"
