@@ -1,0 +1,11 @@
+{
+  "place": "right",
+  "size": 560,
+  "title": "PR Center",
+  "focusable": true,
+  "palette": [
+    { "title": "PR Center: Toggle panel", "command": "pr-center.toggle", "words": "github pull request review toggle" },
+    { "title": "PR Center: Refresh now", "command": "pr-center.refresh", "words": "github pull request review refresh" },
+    { "title": "PR Center: Open settings", "command": "pr-center.config", "words": "github pull request repos settings config" }
+  ]
+}

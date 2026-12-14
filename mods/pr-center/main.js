@@ -1,0 +1,643 @@
+// PR Center: review requests in a right-hand sidebar. Wide, it lists PRs and opens a
+// detail page per PR; narrow (collapsed), it is a rail of counters, so the poller keeps running
+// and the counts stay in view. `pr-center.toggle` switches between the two.
+import { View, div, svg } from "gpui-kit";
+import { v_flex, h_flex, TextView, Scrollbar, ScrollHandle, Textarea, TextareaState } from "gpui-base";
+import { theme, settings, layout, run, nextCommand, checking, props } from "herdr";
+import * as core from "./core.js";
+import { hub } from "./service.js";
+
+const { STATUS, MOD } = core;
+const ARM_MS = 4000;
+const RAIL_BELOW = 140; // narrower than this, draw the rail
+
+// Theme colors can carry their own alpha (#rrggbbaa); replace it rather than append.
+const alpha = (color, a) => (/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color) ? color.slice(0, 7) + a : color);
+const ON_COLOR = "#0d0f12"; // text on a bright status color, readable in light and dark themes
+const CLEAR = "#00000000";
+const stop = (_e, cx) => cx.stop_propagation();
+const icon = (name) => `mods/${MOD}/icons/${name}.svg`;
+const CHROME = Object.freeze({ height: 42, button: 26, icon: 15, title: 13.5 });
+// Text truncates at the end; keep the file name and line visible by shortening the front.
+const shortPath = (path) => {
+  const parts = path.split("/");
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
+};
+
+function badgeColor(t, badge) {
+  return {
+    new: t.accent,
+    update: t.ansi6 ?? t.accent,
+    reviewing: t.working ?? t.ansi4,
+    approvable: t.ansi2,
+    comments: t.blocked ?? t.ansi3,
+    done: t.dim,
+    older: t.muted,
+  }[badge] ?? t.muted;
+}
+
+// Finds this mod's block in the shown layout, so toggling can resize it.
+function ownNodeId(node) {
+  if (!node || typeof node !== "object") return null;
+  if (node.type === "block" && node.content?.mod === MOD) return node.id ?? null;
+  for (const child of [...(node.children ?? []), ...(node.floating ?? [])]) {
+    const id = ownNodeId(child);
+    if (id) return id;
+  }
+  return null;
+}
+
+// Text sizes follow Herdr's UI font size (Settings > Look), 13 px by default, plus the panel's
+// own A−/A+ offset (config font_size_offset).
+function sizes(offset = 0) {
+  const base = (Number(settings().ui_font_size) || 13) + offset;
+  return { h1: base + 3, title: base + 1, body: base, text: base - 0.5, small: base - 1.5, tiny: base - 2.5, micro: base - 3.5 };
+}
+
+export default class PrCenter extends View {
+  init(_props, cx) {
+    this.s = sizes();
+    this.copy = `${Date.now()}-${Math.random()}`;
+    this.hub = hub();
+    this.handle = cx.focus_handle();
+    this.scroll = ScrollHandle.new();
+    this.page = "list"; // "list" | "detail"
+    this.openKey = null;
+    this.cursor = 0;
+    this.rowIndex = [];
+    this.commentCursor = 0;
+    this.armed = null; // { id, until }
+    this.typing = false; // a text field has the keyboard: keys are text, not shortcuts
+    this.prArea = null; // { key, state } for the open PR's instructions
+    this.standingArea = null;
+    this.width = null;
+    this.seenRev = -1;
+    this.makeStandingField();
+    if (checking()) return;
+    cx.spawn(async (cx) => {
+      await this.hub.load();
+      if (!this.typing) this.standingArea.set_value(this.hub.config.review_instructions);
+      cx.notify();
+    });
+    cx.timer.every(1000, (cx) => this.hub.tick(this.copy, cx));
+    cx.timer.every(400, (cx) => {
+      const armedOut = this.armed && Date.now() > this.armed.until;
+      if (armedOut) this.armed = null;
+      if (this.hub.rev !== this.seenRev || armedOut) cx.notify();
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        this.command(command, cx);
+        cx.notify();
+      }
+    });
+  }
+
+  async close() { this.hub.release(this.copy); }
+
+  get t() { return this.hub.t; }
+  get collapsed() { return this.width !== null && this.width < RAIL_BELOW; }
+
+  command(command, cx) {
+    if (command === "toggle") this.toggle();
+    else if (command === "expand") { if (this.collapsed) this.toggle(); this.handle.focus(); }
+    else if (command === "collapse") { if (!this.collapsed) this.toggle(); }
+    else if (command === "refresh") this.hub.refresh();
+    else if (command === "config") cx.spawn(async () => this.hub.openConfig());
+    else if (command === "focus") this.handle.focus();
+    else if (command === "next" || command === "prev") {
+      if (this.page === "list") this.moveCursor(command === "next" ? 1 : -1, this.entries().length);
+    } else if (command === "open") {
+      const entry = this.entries()[this.cursor];
+      if (entry) this.openDetail(entry.key, cx);
+    } else if (command === "back") this.back(cx);
+    else if (command === "review") {
+      const key = this.page === "detail" ? this.openKey : this.entries()[this.cursor]?.key;
+      if (key) this.review(key, cx);
+    } else if (command === "approve" || command === "comment") {
+      // Like the buttons: the first call arms, a second within four seconds posts.
+      const entry = this.page === "detail" ? this.hub.state.prs[this.openKey] : null;
+      if (entry?.review) this.submit(entry.key, command, cx);
+    } else if (command === "settings") this.openSettings(cx);
+    else if (command === "older") this.toggleOlder(cx);
+    else if (command === "font_larger") this.fontBy(1);
+    else if (command === "font_smaller") this.fontBy(-1);
+  }
+
+  toggle() {
+    const id = ownNodeId(layout());
+    if (!id) return;
+    const c = this.hub.config;
+    if (this.collapsed) {
+      // A width the person dragged wins, until expanded_width in config.json changes.
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem("prc.width") ?? "null"); } catch { saved = null; }
+      const px = saved?.config === c.expanded_width && saved.px > 0 ? saved.px : c.expanded_width;
+      run("layout.resize", { id, px });
+    } else {
+      if (this.width) localStorage.setItem("prc.width", JSON.stringify({ px: Math.round(this.width), config: c.expanded_width }));
+      run("layout.resize", { id, px: c.collapsed_width });
+    }
+  }
+
+  // The rows the list shows, in display order: what keys and commands move over.
+  entries() {
+    const g = core.groupEntries(this.hub.state);
+    return [...g.main, ...(this.olderOpen ? g.older : []), ...g.done];
+  }
+
+  openDetail(key, cx) {
+    this.page = "detail";
+    if (this.prArea?.key !== key) this.makePrField(key);
+    this.openKey = key;
+    this.commentCursor = 0;
+    this.armed = null;
+    cx.spawn(async (cx) => { await this.hub.fetchBody(key); cx.notify(); });
+    cx.notify();
+  }
+
+  back(cx) { this.saveDraft(); this.page = "list"; this.openKey = null; this.armed = null; cx.notify(); }
+
+  // Two clicks for anything that posts to GitHub.
+  confirm(id, cx, action) {
+    if (this.armed?.id === id && Date.now() < this.armed.until) {
+      this.armed = null;
+      action();
+    } else {
+      this.armed = { id, until: Date.now() + ARM_MS };
+    }
+    cx.notify();
+  }
+
+  review(key, cx) {
+    this.saveDraft();
+    cx.spawn(async (cx) => { await this.hub.startReview(key); cx.notify(); });
+  }
+
+  // Text states can't be made while rendering: the PR field is made when a detail page opens,
+  // the standing one in init (and filled once the config has loaded).
+  makePrField(key) {
+    this.saveDraft();
+    const entry = this.hub.state.prs[key];
+    this.prArea = { key, state: this.textArea(this.t.instr_pr_placeholder, entry?.instructions, (v) => this.hub.setInstructions(key, v)) };
+  }
+
+  makeStandingField() {
+    this.standingArea = this.textArea(this.t.instr_standing_placeholder, "",
+      (v) => { if (v !== this.hub.config.review_instructions) this.hub.setConfig({ review_instructions: v }); });
+  }
+
+  saveDraft() {
+    if (this.prArea) this.hub.setInstructions(this.prArea.key, this.prArea.state.value());
+  }
+
+  // A multi-line field that saves when it loses the keyboard.
+  textArea(placeholder, value, save) {
+    const state = TextareaState.new({ placeholder, value: value ?? "", rows: 3 });
+    state.set_auto_grow(3, 10);
+    state.set_soft_wrap(true);
+    state.on("focus", (_e, cx) => { this.typing = true; cx.notify(); });
+    state.on("blur", (_e, cx) => { this.typing = false; save(state.value()); cx.notify(); });
+    return state;
+  }
+
+  field(t, id, state) {
+    return div().id(id).w_full().px(10).py(8).rounded(8).bg(t.raised)
+      .border_1().border_color(this.typing && this.focusedField === id ? t.accent : t.border)
+      .cursor_text().on_mouse_down("left", (_e, cx) => { this.focusedField = id; cx.stop_propagation(); })
+      .child(Textarea.new(state).w_full().text_size(this.s.text).text_color(t.foreground));
+  }
+
+  submit(key, kind, cx) {
+    this.confirm(`${kind}:${key}`, cx, () => cx.spawn(async (cx) => { await this.hub.submit(key, kind); cx.notify(); }));
+  }
+
+  // ---- Keyboard ----
+
+  onKey(e, cx) {
+    const k = e.keystroke;
+    if (this.typing) {
+      // Esc leaves the field (which saves it); every other key is text.
+      if (k === "escape") { this.handle.focus(); cx.stop_propagation(); }
+      return;
+    }
+    if (k === "-" || k === "cmd--") { this.fontBy(-1); cx.stop_propagation(); return; }
+    if (k === "=" || k === "+" || k === "shift-=" || k === "cmd-=") { this.fontBy(1); cx.stop_propagation(); return; }
+    if (this.page === "settings") {
+      if (k === "escape" || k === "backspace") { this.openSettings(cx); cx.stop_propagation(); }
+      return;
+    }
+    if (this.page === "list") {
+      const list = this.entries();
+      if (k === "j" || k === "down") this.moveCursor(1, list.length);
+      else if (k === "k" || k === "up") this.moveCursor(-1, list.length);
+      else if ((k === "enter" || k === "l" || k === "right") && list[this.cursor]) this.openDetail(list[this.cursor].key, cx);
+      else if (k === "r") this.hub.refresh();
+      else if (k === "e") this.toggleOlder(cx);
+      else if (k === "v" && list[this.cursor]) this.review(list[this.cursor].key, cx);
+      else if (k === "o" && list[this.cursor]) this.hub.openUrl(list[this.cursor].pr.url);
+      else return;
+    } else {
+      const entry = this.hub.state.prs[this.openKey];
+      const comments = entry?.review?.inline_comments ?? [];
+      if (k === "escape" || k === "backspace" || k === "h" || k === "left") this.back(cx);
+      else if (!entry) return;
+      else if (k === "j" || k === "down") this.commentCursor = Math.min(comments.length - 1, this.commentCursor + 1);
+      else if (k === "k" || k === "up") this.commentCursor = Math.max(0, this.commentCursor - 1);
+      else if ((k === "space" || k === "x") && comments[this.commentCursor]) this.hub.toggleComment(entry.key, comments[this.commentCursor].id);
+      else if (k === "v") this.review(entry.key, cx);
+      else if (k === "a" && entry.review) this.submit(entry.key, "approve", cx);
+      else if (k === "c" && entry.review) this.submit(entry.key, "comment", cx);
+      else if (k === "o") this.hub.openUrl(entry.pr.url);
+      else if (k === "r") this.hub.refresh();
+      else return;
+    }
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  moveCursor(by, length) {
+    if (!length) return;
+    this.cursor = Math.max(0, Math.min(length - 1, this.cursor + by));
+    this.scroll.scroll_to_item(this.rowIndex[this.cursor] ?? this.cursor);
+  }
+
+  // ---- Pieces ----
+
+  badge(t, entry, compact = false) {
+    const b = core.badgeOf(entry);
+    const color = badgeColor(t, b);
+    const el = div().flex_none().px(compact ? 4 : 5).py(1).rounded(4).text_size(this.s.tiny).font_semibold()
+      .text_color(color).bg(alpha(color, "1f")).border_1().border_color(alpha(color, "55"))
+      .child(`[${this.t[`badge_${b}`]}]`);
+    return b === "reviewing" ? el.loop("opacity", { from: 0.45, to: 1, period: 1200 }) : el;
+  }
+
+  button(t, id, label, onClick, o = {}) {
+    const kind = o.kind ?? "secondary";
+    const armed = this.armed?.id === o.armId && Boolean(o.armId);
+    const bg = o.disabled ? t.raised : armed ? t.blocked : kind === "primary" ? t.solid : kind === "success" ? t.ansi2 : CLEAR;
+    const fg = o.disabled ? t.dim : armed ? ON_COLOR : kind === "primary" ? t.solid_foreground : kind === "success" ? ON_COLOR : t.foreground;
+    return h_flex().id(id).w_full().min_h(30).px(12).py(6).gap(6).items_center().justify_center().rounded(7)
+      .bg(bg).text_color(fg).text_size(this.s.body).font_medium()
+      .when(kind === "secondary" && !armed, (el) => el.border_1().border_color(t.border))
+      .when(!o.disabled, (el) => el.cursor_pointer().hover((s) => (kind === "secondary" && !armed ? s.bg(t.hover) : s.opacity(0.88)))
+        .on_click((_e, cx) => onClick(cx)))
+      .on_mouse_down("left", stop)
+      .child(div().text_center().child(armed ? this.t.confirm(label) : label));
+  }
+
+  // Header buttons use the metrics of Herdr's own title bar (herdr-glass-chrome, sheet-tabs):
+  // 26 px targets, 15 px icons, radius 6, muted turning foreground on hover. They stay that
+  // size when A−/A+ scales the panel's text, like Herdr's chrome does.
+  iconButton(t, id, glyph, onClick, o = {}) {
+    return div().id(id).size(CHROME.button).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .text_color(o.active ? t.foreground : t.muted).when(Boolean(o.active), (e) => e.bg(t.selected))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_mouse_down("left", stop).on_click((_e, cx) => onClick(cx))
+      .child(o.spin ? svg(icon("spinner")).size(CHROME.icon).spin(900) : svg(icon(glyph)).size(CHROME.icon));
+  }
+
+  fontButton(t, id, by) {
+    const at = this.hub.config.font_size_offset;
+    const limit = by < 0 ? at <= core.FONT_OFFSET.min : at >= core.FONT_OFFSET.max;
+    return div().id(id).h(CHROME.button).min_w(CHROME.button).px(4).flex_none().flex().items_center().justify_center().rounded(6)
+      .text_color(limit ? t.dim : t.muted).font_semibold()
+      .when(!limit, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.fontBy(by)))
+      .on_mouse_down("left", stop)
+      .child(h_flex().items_end()
+        .child(div().text_size(by < 0 ? 11 : 15).child("A"))
+        .child(div().text_size(10).child(by < 0 ? "−" : "+")));
+  }
+
+  fontBy(by) {
+    const next = this.hub.config.font_size_offset + by;
+    if (next < core.FONT_OFFSET.min || next > core.FONT_OFFSET.max) return;
+    this.hub.setConfig({ font_size_offset: next });
+  }
+
+  header(t, c) {
+    const h = this.hub;
+    return h_flex().h(CHROME.height).flex_none().pl(14).pr(8).gap(3).items_center().border_b(1).border_color(t.border).bg(t.chrome)
+      .child(div().font_semibold().text_size(CHROME.title).text_color(t.foreground).truncate().child(this.t.title))
+      .when(c.actionable > 0, (el) => el.child(div().ml(6).flex_none().px(6).rounded(8).bg(t.accent).text_color(t.accent_foreground).text_size(11).font_semibold().child(String(c.actionable))))
+      .child(div().flex_1())
+      .child(this.fontButton(t, "prc-font-down", -1))
+      .child(this.fontButton(t, "prc-font-up", 1))
+      .child(div().w(1).h(16).mx(4).bg(t.border))
+      .child(this.iconButton(t, "prc-settings", "settings", (cx) => this.openSettings(cx), { active: this.page === "settings" }))
+      .child(this.iconButton(t, "prc-refresh", "refresh", () => h.refresh(), { spin: h.polling }))
+      .child(this.iconButton(t, "prc-collapse", "collapse", () => this.toggle()));
+  }
+
+  openSettings(cx) {
+    if (this.page === "settings") { this.page = this.prevPage ?? "list"; }
+    else { this.prevPage = this.page; this.page = "settings"; }
+    this.armed = null;
+    cx.notify();
+  }
+
+  statusLine(t) {
+    const h = this.hub, s = h.state;
+    const err = s.lastError;
+    const notice = h.notice && Date.now() - h.notice.at < 12000 ? h.notice : null;
+    const line = h.polling ? this.t.polling : s.lastPollAt ? this.t.last_poll(core.ago(s.lastPollAt)) : this.t.never_polled;
+    const c = h.config;
+    const filter = [
+      c.repos.length ? this.t.filter_repos(c.repos.length) : this.t.filter_all_repos,
+      c.only_new_since_start && core.olderCount(s) ? this.t.filter_older(core.olderCount(s)) : null,
+    ].filter(Boolean).join(" · ");
+    return v_flex().flex_none().px(12).py(5).gap(4).border_b(1).border_color(t.border).text_size(this.s.small)
+      .child(div().text_color(t.dim).child(line))
+      .child(div().id("prc-filter").text_color(t.dim).truncate().cursor_pointer().hover((st) => st.text_color(t.muted))
+        .on_mouse_down("left", stop).on_click(() => h.openConfig()).child(filter))
+      .when(Boolean(err), (el) => el.child(div().text_color(t.ansi1).child(`${this.t.err_gh} (${err.message})`)))
+      .when(Boolean(h.configError), (el) => el.child(div().text_color(t.ansi1).child(h.configError)))
+      .when(Boolean(notice), (el) => el.child(div().text_color(notice.level === "error" ? t.ansi1 : notice.level === "success" ? t.ansi2 : t.muted).child(notice.text)));
+  }
+
+  row(t, entry, i) {
+    const pr = entry.pr;
+    const selected = i === this.cursor;
+    return v_flex().id(`prc-row-${entry.key}`).w_full().flex_none().px(10).py(7).gap(3).rounded(7).cursor_pointer()
+      .when(selected, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.cursor = i; this.openDetail(entry.key, cx); this.handle.focus(); })
+      .child(h_flex().gap(6).items_center()
+        .child(this.badge(t, entry))
+        .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).child(`${core.repoName(pr.repo)}#${pr.number}`))
+        .child(div().flex_none().text_size(this.s.small).text_color(t.dim).child(core.ago(pr.updatedAt))))
+      .child(div().w_full().text_size(this.s.body).text_color(entry.status === STATUS.DONE ? t.muted : t.foreground).truncate().child(pr.title))
+      .when(Boolean(entry.error), (el) => el.child(div().w_full().truncate().text_size(this.s.small).text_color(t.ansi1).child(entry.error.message)));
+  }
+
+  // Folded by default; the choice is kept across reloads and restarts.
+  get olderOpen() { return localStorage.getItem("prc.olderOpen") === "1"; }
+
+  toggleOlder(cx) {
+    localStorage.setItem("prc.olderOpen", this.olderOpen ? "0" : "1");
+    cx?.notify();
+  }
+
+  sectionHeader(t, id, label, o = {}) {
+    const el = h_flex().id(id).w_full().flex_none().px(10).pt(12).pb(5).gap(6).items_center()
+      .text_size(this.s.small).font_semibold().text_color(t.dim);
+    if (!o.onClick) return el.child(label);
+    return el.rounded(6).cursor_pointer().hover((s) => s.text_color(t.muted)).on_click((_e, cx) => o.onClick(cx))
+      .child(svg(icon(o.open ? "chevron-down" : "chevron-right")).size(12))
+      .child(label);
+  }
+
+  list(t) {
+    const g = core.groupEntries(this.hub.state);
+    const all = this.entries();
+    this.cursor = Math.min(this.cursor, Math.max(0, all.length - 1));
+    const children = [];
+    this.rowIndex = [];
+    let i = 0;
+    const rows = (list) => list.forEach((e) => { this.rowIndex.push(children.length); children.push(this.row(t, e, i++)); });
+    rows(g.main);
+    if (!g.main.length) {
+      const s = this.hub.state;
+      const text = !s.lastPollAt ? this.t.loading
+        : !this.hub.config.only_new_since_start ? this.t.empty
+        : g.older.length ? this.t.empty_since_start_older : this.t.empty_since_start;
+      children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(text));
+    }
+    if (g.older.length) {
+      const open = this.olderOpen;
+      children.push(this.sectionHeader(t, "prc-older", this.t.section_older(g.older.length), { open, onClick: (cx) => this.toggleOlder(cx) }));
+      if (open) {
+        children.push(div().px(10).pb(4).text_size(this.s.small).text_color(t.dim).child(this.t.older_hint));
+        rows(g.older);
+      }
+    }
+    if (g.done.length) {
+      children.push(this.sectionHeader(t, "prc-done", `${this.t.section_done} (${g.done.length})`));
+      rows(g.done);
+    }
+    return div().flex_1().min_h(0).relative()
+      .child(v_flex().id("prc-list").absolute().inset_0().overflow_y_scroll().track_scroll(this.scroll).p(6).gap(2).children(children))
+      .child(Scrollbar.vertical("prc-list").absolute().inset_0());
+  }
+
+  section(t, title, body) {
+    return v_flex().w_full().gap(6)
+      .child(div().text_size(this.s.small).font_semibold().text_color(t.dim).child(title.toUpperCase()))
+      .child(body);
+  }
+
+  recommendation(t, entry) {
+    const r = entry.review;
+    let color = t.muted, text = this.t.rec_none;
+    if (entry.status === STATUS.REVIEWING || this.hub.busy[entry.key] === "starting") { color = t.working ?? t.ansi4; text = this.t.rec_reviewing; }
+    else if (r) { color = r.approvable ? t.ansi2 : t.blocked ?? t.ansi3; text = r.approvable ? this.t.rec_approvable : this.t.rec_changes; }
+    const box = v_flex().w_full().p(10).gap(4).rounded(8).bg(alpha(color, "14")).border_1().border_color(alpha(color, "55"))
+      .child(h_flex().gap(8).items_center()
+        .child(div().text_color(color).font_semibold().text_size(this.s.body).child(`${r?.approvable ? "✓" : r ? "✎" : "•"} ${text}`)))
+      .when(entry.status === STATUS.REVIEWING, (el) => el.child(div().text_size(this.s.small).text_color(t.muted).child(this.t.reviewing_hint)))
+      .when(Boolean(r) && entry.status !== STATUS.REVIEWING, (el) => el.child(div().text_size(this.s.small).text_color(t.dim)
+        .child(this.t.reviewed_ago(core.ago(r.at), r.cost ? r.cost.toFixed(2) : null, r.model))))
+      .when(Boolean(r && (r.instructions?.standing || r.instructions?.pr)) && entry.status !== STATUS.REVIEWING, (el) => el.child(
+        div().text_size(this.s.small).text_color(t.dim).child(this.t.instr_used_prefix + this.t.instr_used(r.instructions.standing, r.instructions.pr))));
+    return entry.status === STATUS.REVIEWING ? box.loop("opacity", { from: 0.6, to: 1, period: 1600 }) : box;
+  }
+
+  commentItem(t, entry, c, i) {
+    const on = Boolean(entry.review.selected?.[c.id]);
+    const focused = i === this.commentCursor;
+    const sev = { critical: t.ansi1, major: t.blocked ?? t.ansi3, minor: t.ansi4, nit: t.dim }[c.severity] ?? t.muted;
+    return h_flex().id(`prc-c-${c.id}`).w_full().p(8).gap(8).items_start().rounded(7).cursor_pointer()
+      .border_1().border_color(focused ? t.accent : t.border).when(!on, (el) => el.opacity(0.6))
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { this.commentCursor = i; this.hub.toggleComment(entry.key, c.id); cx.notify(); })
+      .child(div().flex_none().mt(2).w(16).h(16).rounded(3).flex().items_center().justify_center().text_size(this.s.tiny)
+        .border_1().border_color(on ? t.accent : t.input ?? t.border).bg(on ? t.accent : CLEAR).text_color(t.accent_foreground)
+        .child(on ? "✓" : ""))
+      .child(v_flex().flex_1().min_w(0).gap(3)
+        .child(h_flex().gap(6).items_center()
+          .child(div().flex_none().px(4).rounded(3).text_size(this.s.tiny).font_semibold().text_color(sev).bg(alpha(sev, "1f")).child(this.t.severity[c.severity]))
+          .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).font_family(settings().font_family ?? "JetBrains Mono")
+            .child(`${shortPath(c.path)}${c.line ? `:${c.line}` : ""}`)))
+        .child(div().w_full().text_size(this.s.text).text_color(t.foreground).child(c.body))
+        .when(!c.anchored, (el) => el.child(div().text_size(this.s.tiny).text_color(t.dim).child(this.t.folded))));
+  }
+
+  actions(t, entry) {
+    const s = this.t, key = entry.key, busy = this.hub.busy[key];
+    const r = entry.review;
+    const out = [];
+    const disabled = Boolean(busy) || entry.status === STATUS.REVIEWING;
+    if (busy === "posting") out.push(this.button(t, "prc-busy", s.posting, () => {}, { disabled: true }));
+    if (entry.status === STATUS.NEW_OR_UPDATED) {
+      out.push(this.button(t, "prc-review", busy === "starting" ? s.starting : s.review_now, (cx) => this.review(key, cx), { kind: "primary", disabled }));
+    } else if (entry.status === STATUS.READY_APPROVABLE && r) {
+      out.push(this.button(t, "prc-approve", s.approve_now, (cx) => this.submit(key, "approve", cx), { kind: "success", disabled, armId: `approve:${key}` }));
+      out.push(this.button(t, "prc-comment", s.comment_only, (cx) => this.submit(key, "comment", cx), { disabled, armId: `comment:${key}` }));
+    } else if (entry.status === STATUS.READY_CHANGES_NEEDED && r) {
+      out.push(this.button(t, "prc-comment", s.post_comments, (cx) => this.submit(key, "comment", cx), { kind: "primary", disabled, armId: `comment:${key}` }));
+      out.push(this.button(t, "prc-approve", s.approve_anyway, (cx) => this.submit(key, "approve", cx), { disabled, armId: `approve:${key}` }));
+    }
+    if ([STATUS.READY_APPROVABLE, STATUS.READY_CHANGES_NEEDED, STATUS.DONE].includes(entry.status)) {
+      out.push(this.button(t, "prc-rereview", s.review_again, (cx) => this.review(key, cx), { disabled }));
+    }
+    out.push(this.button(t, "prc-open", s.open_github, () => this.hub.openUrl(entry.pr.url)));
+    out.push(this.button(t, "prc-back", s.back, (cx) => this.back(cx)));
+    return v_flex().flex_none().p(10).gap(6).border_t(1).border_color(t.border).children(out);
+  }
+
+  detail(t) {
+    const entry = this.hub.state.prs[this.openKey];
+    if (!entry) {
+      this.page = "list";
+      return this.list(t);
+    }
+    const s = this.t, pr = entry.pr, r = entry.review;
+    const body = this.hub.bodies[entry.key];
+    const comments = r?.inline_comments ?? [];
+    const selected = comments.filter((c) => r.selected?.[c.id]).length;
+    const content = v_flex().w_full().p(12).gap(14)
+      .child(v_flex().w_full().gap(5)
+        .child(h_flex().gap(6).items_center().child(this.badge(t, entry))
+          .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).child(`${pr.repo}#${pr.number}`)))
+        .child(div().w_full().text_size(this.s.h1).font_semibold().text_color(t.foreground).child(pr.title))
+        .child(div().text_size(this.s.small).text_color(t.muted).child(s.meta_by(pr.author, core.ago(pr.updatedAt))))
+        .child(h_flex().gap(8).flex_wrap().text_size(this.s.small)
+          .child(div().text_color(t.dim).truncate().child(`${pr.baseRefName} ← ${pr.headRefName}`))
+          .child(div().text_color(t.ansi2).child(`+${pr.additions}`))
+          .child(div().text_color(t.ansi1).child(`−${pr.deletions}`))
+          .child(div().text_color(t.dim).child(s.meta_files(pr.changedFiles))))
+        .when(Boolean(entry.done), (el) => el.child(div().text_size(this.s.small).text_color(t.ansi2)
+          .child((entry.done.action === "approved" ? s.done_approved(core.ago(entry.done.at)) : s.done_commented(core.ago(entry.done.at)))
+            + s.done_detail(entry.done.comments ?? 0, entry.done.folded ?? 0)))))
+      .child(this.recommendation(t, entry))
+      .when(Boolean(r?.stale), (el) => el.child(div().w_full().p(8).rounded(7).bg(alpha(t.blocked ?? t.ansi3, "1a")).text_size(this.s.small).text_color(t.blocked ?? t.ansi3).child(s.stale)))
+      .when(Boolean(entry.error), (el) => el.child(div().w_full().p(8).rounded(7).bg(alpha(t.ansi1, "1a")).text_size(this.s.small).text_color(t.ansi1).child(entry.error.message)))
+      .when(Boolean(entry.postError), (el) => el.child(v_flex().w_full().p(8).gap(3).rounded(7).bg(alpha(t.ansi1, "1a")).border_1().border_color(alpha(t.ansi1, "55"))
+        .child(div().text_size(this.s.small).font_semibold().text_color(t.ansi1).child(`${s.post_failed(entry.postError.kind)} · ${core.ago(entry.postError.at)}`))
+        .child(div().text_size(this.s.small).text_color(t.ansi1).child(entry.postError.message))))
+      .when(Boolean(r?.summary), (el) => el.child(this.section(t, s.summary, TextView.markdown(`prc-sum-${entry.key}`, r.summary).w_full().text_size(this.s.body))))
+      .when(Boolean(r?.overall_comment), (el) => el.child(this.section(t, s.overall, TextView.markdown(`prc-overall-${entry.key}`, r.overall_comment).w_full().text_size(this.s.body))))
+      .when(Boolean(r), (el) => el.child(this.section(t, s.comments(selected, comments.length),
+        comments.length ? v_flex().w_full().gap(6).children(comments.map((c, i) => this.commentItem(t, entry, c, i)))
+          : div().text_size(this.s.text).text_color(t.dim).child(s.no_comments))))
+      .when(entry.status !== STATUS.REVIEWING, (el) => el.child(this.section(t, s.instr_pr, v_flex().w_full().gap(5)
+        .when(this.prArea?.key === entry.key, (e) => e.child(this.field(t, "prc-instr-pr", this.prArea.state)))
+        .child(div().text_size(this.s.small).text_color(t.dim).child(s.instr_hint)))))
+      .when(!r && typeof body === "string" && body.trim() !== "", (el) => el.child(this.section(t, s.description,
+        TextView.markdown(`prc-body-${entry.key}`, body.length > 3000 ? `${body.slice(0, 3000)}…` : body).w_full().text_size(this.s.body))));
+    return v_flex().flex_1().min_h(0)
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("prc-detail").absolute().inset_0().overflow_y_scroll().child(content))
+        .child(Scrollbar.vertical("prc-detail").absolute().inset_0()))
+      .child(this.actions(t, entry));
+  }
+
+  rail(t, c) {
+    const pill = (n, color, label) => v_flex().w_full().items_center().gap(1).py(4)
+      .child(div().min_w(24).h(22).px(5).flex().items_center().justify_center().rounded(10)
+        .bg(n > 0 ? color : CLEAR).border_1().border_color(n > 0 ? color : t.border)
+        .text_size(this.s.small).font_semibold().text_color(n > 0 ? ON_COLOR : t.dim).child(String(n)))
+      .child(div().text_size(this.s.micro).text_color(t.dim).child(label));
+    return v_flex().id("prc-rail").size_full().items_center().pt(10).gap(6).cursor_pointer()
+      .on_click(() => this.toggle())
+      .child(div().text_size(this.s.small).font_semibold().text_color(t.muted).child("PR"))
+      .child(svg(icon("expand")).size(CHROME.icon).text_color(t.muted))
+      .child(pill(c.comments, badgeColor(t, "comments"), this.t.rail_comments))
+      .child(pill(c.approvable, badgeColor(t, "approvable"), this.t.rail_approvable))
+      .child(pill(c.new + c.update, badgeColor(t, "new"), this.t.rail_new))
+      .when(c.reviewing > 0, (el) => el.child(pill(c.reviewing, badgeColor(t, "reviewing"), "…").loop("opacity", { from: 0.5, to: 1, period: 1200 })));
+  }
+
+  chip(t, id, label, on, onPick) {
+    return div().id(id).flex_none().px(11).py(5).rounded(7).border_1()
+      .border_color(on ? t.accent : t.border).bg(on ? alpha(t.accent, "2e") : CLEAR)
+      .text_size(this.s.text).text_color(on ? t.foreground : t.muted).when(on, (e) => e.font_semibold())
+      .cursor_pointer().hover((s) => s.bg(on ? alpha(t.accent, "3d") : t.hover))
+      .on_mouse_down("left", stop).on_click((_e, cx) => { onPick(); cx.notify(); })
+      .child(label);
+  }
+
+  settingRow(t, title, control, hint) {
+    return v_flex().w_full().gap(7)
+      .child(div().text_size(this.s.small).font_semibold().text_color(t.dim).child(title.toUpperCase()))
+      .child(control)
+      .when(Boolean(hint), (el) => el.child(div().text_size(this.s.small).text_color(t.dim).font_family(settings().font_family ?? "JetBrains Mono").child(hint)));
+  }
+
+  settingsPage(t) {
+    const h = this.hub, c = h.config, s = this.t;
+    const set = (patch) => h.setConfig(patch);
+    const chips = (prefix, options, value, pick) => h_flex().w_full().gap(6).flex_wrap()
+      .children(options.map((o, i) => this.chip(t, `${prefix}-${i}`, o.label, o.value === value, () => pick(o.value))));
+    const models = core.MODELS.map((m) => ({ value: m.id, label: m.label }));
+    if (c.claude_model && !models.some((m) => m.value === c.claude_model)) models.push({ value: c.claude_model, label: s.set_model_custom(c.claude_model) });
+    const onOff = (key) => chips(`set-${key}`, [{ value: true, label: s.on }, { value: false, label: s.off }], c[key], (v) => set({ [key]: v }));
+    const base = Number(settings().ui_font_size) || 13;
+    const content = v_flex().w_full().p(14).gap(18)
+      .child(div().text_size(this.s.h1).font_semibold().child(s.settings_title))
+      .child(this.settingRow(t, s.set_model,
+        chips("set-model", models, c.claude_model, (v) => set({ claude_model: v })), s.set_model_hint(c.claude_model)))
+      .child(this.settingRow(t, s.instr_standing, this.field(t, "prc-instr-standing", this.standingArea), null))
+      .child(this.settingRow(t, s.set_font, h_flex().gap(6)
+        .child(this.chip(t, "set-font-down", "A−", false, () => this.fontBy(-1)))
+        .child(this.chip(t, "set-font-reset", "Herdr", c.font_size_offset === 0, () => set({ font_size_offset: 0 })))
+        .child(this.chip(t, "set-font-up", "A+", false, () => this.fontBy(1))),
+        s.set_font_hint(base, c.font_size_offset)))
+      .child(this.settingRow(t, s.set_review_language, chips("set-rl", ["English", "German"].map((v) => ({ value: v, label: v })),
+        c.review_language, (v) => set({ review_language: v }))))
+      .child(this.settingRow(t, s.set_ui_language, chips("set-ui", [{ value: "en", label: "English" }, { value: "de", label: "Deutsch" }],
+        c.ui_language, (v) => set({ ui_language: v }))))
+      .child(this.settingRow(t, s.set_only_new, onOff("only_new_since_start")))
+      .child(this.settingRow(t, s.set_auto_review, onOff("auto_review")))
+      .child(this.settingRow(t, s.set_repos(c.repos.length), div().w_full().text_size(this.s.text).text_color(t.muted)
+        .child(c.repos.length ? c.repos.join(", ") : "—")));
+    return v_flex().flex_1().min_h(0)
+      .child(div().flex_1().min_h(0).relative()
+        .child(v_flex().id("prc-settings-page").absolute().inset_0().overflow_y_scroll().child(content))
+        .child(Scrollbar.vertical("prc-settings-page").absolute().inset_0()))
+      .child(v_flex().flex_none().p(10).gap(6).border_t(1).border_color(t.border)
+        .child(this.button(t, "set-edit", s.edit_config, () => h.openConfig()))
+        .child(this.button(t, "set-back", s.back, (cx) => this.openSettings(cx))));
+  }
+
+  render(cx) {
+    try {
+      return this.draw(cx);
+    } catch (e) {
+      // Show what broke instead of a frozen panel; the next data change draws again.
+      const t = theme();
+      console.log(`${MOD}: render failed: ${e?.stack ?? e}`);
+      return v_flex().id("prc-root").size_full().p(12).gap(8).bg(t.surface).rounded(12).text_size(12).text_color(t.ansi1)
+        .child(div().font_semibold().child("PR Center: render error"))
+        .child(div().text_color(t.foreground).child(String(e?.message ?? e)))
+        .child(div().text_color(t.muted).child(String(e?.stack ?? "")))
+        .child(div().id("prc-reset").px(10).py(5).rounded(7).border_1().border_color(t.border).text_color(t.foreground).cursor_pointer()
+          .on_click((_e, cx) => { this.page = "list"; cx.notify(); }).child("Back to overview"));
+    }
+  }
+
+  draw(_cx) {
+    this.seenRev = this.hub.rev;
+    this.s = sizes(this.hub.config.font_size_offset);
+    const t = theme();
+    const c = core.counts(this.hub.state);
+    // `bare: true` in the block's props drops the card look, as for the shipped Files panel.
+    const bare = props()?.bare === true;
+    const root = v_flex().id("prc-root").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(this.s.body)
+      .when(!bare, (el) => el.bg(t.surface).rounded(12).border_1().border_color(t.border))
+      .on_size_change((size, cx) => {
+        const w = size.width / (Number(settings().zoom) || 1);
+        if (w !== this.width) { this.width = w; cx.notify(); }
+      })
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.onKey(e, cx))
+      .on_mouse_down("left", () => this.handle.focus());
+    if (this.collapsed) return root.child(this.rail(t, c));
+    return root
+      .child(this.header(t, c))
+      .child(this.statusLine(t))
+      .child(this.page === "detail" ? this.detail(t) : this.page === "settings" ? this.settingsPage(t) : this.list(t))
+      .when(this.page !== "settings", (el) => el.child(div().flex_none().px(12).py(5).border_t(1).border_color(t.border).text_size(this.s.tiny).text_color(t.dim)
+        .child(this.page === "detail" ? this.t.keys_detail : this.t.keys_list)));
+  }
+}

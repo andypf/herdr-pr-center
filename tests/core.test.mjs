@@ -1,0 +1,303 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import * as core from "../mods/pr-center/core.js";
+
+const { STATUS } = core;
+// The original behaviour: every open PR shows at once.
+const ALL = core.normalizeConfig({ only_new_since_start: false });
+
+const pr = (over = {}) => ({
+  key: "acme/api#7", repo: "acme/api", number: 7, title: "Fix login", url: "https://github.com/acme/api/pull/7",
+  headRefOid: "aaa", author: "octo", updatedAt: "2026-12-11T10:00:00Z", isDraft: false,
+  additions: 3, deletions: 1, changedFiles: 1, baseRefName: "main", headRefName: "fix", ...over,
+});
+
+test("normalizeConfig keeps defaults, types and bounds", () => {
+  const c = core.normalizeConfig({ poll_interval_seconds: 2, auto_review: "yes", claude_model: "opus", unknown: 1, ui_language: "fr" });
+  assert.equal(c.poll_interval_seconds, 15);
+  assert.equal(c.auto_review, false);
+  assert.equal(c.claude_model, "opus");
+  assert.equal(c.ui_language, "en");
+  assert.ok(!("unknown" in c));
+  assert.deepEqual(core.normalizeConfig(null), { ...core.DEFAULT_CONFIG });
+});
+
+test("parseSearch maps GraphQL nodes and drops drafts", () => {
+  const stdout = JSON.stringify({ data: { search: { nodes: [
+    { number: 7, title: "Fix", url: "u", headRefOid: "aaa", isDraft: false, updatedAt: "t", author: { login: "octo" }, repository: { nameWithOwner: "acme/api" } },
+    { number: 8, title: "WIP", url: "u2", headRefOid: "bbb", isDraft: true, updatedAt: "t", author: null, repository: { nameWithOwner: "acme/api" } },
+    {},
+  ] } } });
+  const prs = core.parseSearch(stdout);
+  assert.equal(prs.length, 1);
+  assert.equal(prs[0].key, "acme/api#7");
+  assert.equal(core.parseSearch(stdout, { ...core.DEFAULT_CONFIG, include_drafts: true })[1].author, "ghost");
+  assert.throws(() => core.parseSearch(JSON.stringify({ errors: [{ message: "bad" }] })), /bad/);
+});
+
+test("reconcile: new PRs, updates after review, done retention, removal", () => {
+  let { state, events } = core.reconcile(core.emptyState(), [pr()], 1000, ALL);
+  assert.equal(state.prs["acme/api#7"].status, STATUS.NEW_OR_UPDATED);
+  assert.deepEqual(events, [{ type: "new", key: "acme/api#7" }]);
+  assert.equal(core.badgeOf(state.prs["acme/api#7"]), "new");
+
+  state.prs["acme/api#7"] = { ...state.prs["acme/api#7"], status: STATUS.READY_APPROVABLE, review: { oid: "aaa", inline_comments: [] } };
+  ({ state, events } = core.reconcile(state, [pr()], 2000, ALL));
+  assert.equal(state.prs["acme/api#7"].status, STATUS.READY_APPROVABLE);
+  assert.deepEqual(events, []);
+
+  ({ state, events } = core.reconcile(state, [pr({ headRefOid: "bbb" })], 3000, ALL));
+  const e = state.prs["acme/api#7"];
+  assert.equal(e.status, STATUS.NEW_OR_UPDATED);
+  assert.equal(e.review.stale, true);
+  assert.equal(core.badgeOf(e), "update");
+  assert.deepEqual(events, [{ type: "updated", key: "acme/api#7" }]);
+
+  state.prs["acme/api#7"] = { ...e, status: STATUS.DONE, done: { action: "approved", at: 3000, oid: "bbb" } };
+  ({ state } = core.reconcile(state, [], 4000, ALL));
+  assert.equal(state.prs["acme/api#7"].status, STATUS.DONE, "done PRs stay after the request goes");
+  ({ state } = core.reconcile(state, [], 3000 + 25 * 3600 * 1000, ALL));
+  assert.equal(state.prs["acme/api#7"], undefined, "and leave after the retention");
+
+  ({ state } = core.reconcile(core.emptyState(), [pr()], 1, ALL));
+  ({ state } = core.reconcile(state, [], 2, ALL));
+  assert.equal(state.prs["acme/api#7"], undefined, "closed or withdrawn PRs disappear");
+});
+
+test("reconcile keeps reviewing PRs that drop out of the search", () => {
+  let { state } = core.reconcile(core.emptyState(), [pr()], 1, ALL);
+  state.prs["acme/api#7"].status = STATUS.REVIEWING;
+  ({ state } = core.reconcile(state, [], 5, ALL));
+  assert.equal(state.prs["acme/api#7"].missingSince, 5);
+});
+
+test("counts and sorting", () => {
+  const state = core.emptyState();
+  state.prs.a = { key: "a", pr: pr({ updatedAt: "1" }), status: STATUS.NEW_OR_UPDATED };
+  state.prs.b = { key: "b", pr: pr({ updatedAt: "2" }), status: STATUS.READY_CHANGES_NEEDED, review: {} };
+  state.prs.c = { key: "c", pr: pr({ updatedAt: "3" }), status: STATUS.DONE, done: {} };
+  state.prs.d = { key: "d", pr: pr({ updatedAt: "4" }), status: STATUS.READY_APPROVABLE, review: {} };
+  assert.deepEqual(core.sortedEntries(state).map((e) => e.key), ["b", "d", "a", "c"]);
+  const c = core.counts(state);
+  assert.equal(c.actionable, 3);
+  assert.equal(c.done, 1);
+});
+
+test("parseClaudeOutput reads structured_output, fenced results and errors", () => {
+  const review = { approvable: false, summary: " s ", overall_comment: "o", inline_comments: [
+    { path: "b/src/a.js", line: 4, body: "x", severity: "major" },
+    { path: "src/b.js", line: 0, body: "y", severity: "weird" },
+    { path: "", line: 1, body: "dropped", severity: "nit" },
+  ] };
+  const viaSchema = core.parseClaudeOutput(JSON.stringify({ type: "result", is_error: false, result: "", structured_output: review }));
+  assert.equal(viaSchema.summary, "s");
+  assert.equal(viaSchema.inline_comments.length, 2);
+  assert.equal(viaSchema.inline_comments[0].path, "src/a.js");
+  assert.equal(viaSchema.inline_comments[1].line, null);
+  assert.equal(viaSchema.inline_comments[1].severity, "minor");
+
+  const fenced = core.parseClaudeOutput(JSON.stringify({ type: "result", result: "Here:\n```json\n" + JSON.stringify(review) + "\n```" }));
+  assert.equal(fenced.approvable, false);
+
+  assert.throws(() => core.parseClaudeOutput(JSON.stringify({ type: "result", is_error: true, result: "quota" })), /quota/);
+  assert.throws(() => core.parseClaudeOutput("nothing here"), /no JSON/);
+});
+
+const DIFF = `diff --git a/src/a.js b/src/a.js
+index 1..2 100644
+--- a/src/a.js
++++ b/src/a.js
+@@ -1,3 +1,4 @@
+ one
+-two
++TWO
++three
+ four
+@@ -10,2 +11,2 @@ fn
+ ten
++eleven
+diff --git a/gone.txt b/gone.txt
+--- a/gone.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+`;
+
+test("commentableLines follows hunks on the new side", () => {
+  const lines = core.commentableLines(DIFF);
+  assert.deepEqual([...lines.get("src/a.js")].sort((a, b) => a - b), [1, 2, 3, 4, 11, 12]);
+  assert.equal(lines.has("gone.txt"), false);
+});
+
+test("anchorComments and reviewPayload fold unanchored comments into the body", () => {
+  const review = core.anchorComments({ approvable: false, summary: "", overall_comment: "Overall", inline_comments: [
+    { id: "c0", path: "src/a.js", line: 3, body: "good", severity: "minor" },
+    { id: "c1", path: "src/a.js", line: 99, body: "off", severity: "major" },
+    { id: "c2", path: "src/a.js", line: 1, body: "tiny", severity: "nit" },
+  ] }, DIFF);
+  assert.deepEqual(review.inline_comments.map((c) => c.anchored), [true, false, true]);
+  assert.deepEqual(core.initialSelection(review), { c0: true, c1: true, c2: false });
+
+  const comments = review.inline_comments.slice(0, 2);
+  const p = core.reviewPayload({ event: "COMMENT", body: "Overall", comments, commitId: "aaa" });
+  assert.equal(p.commit_id, "aaa");
+  assert.deepEqual(p.comments, [{ path: "src/a.js", line: 3, side: "RIGHT", body: "**Minor:** good" }]);
+  assert.match(p.body, /^Overall\n\n- `src\/a.js:99`: \*\*Major:\*\* off$/);
+
+  const f = core.foldedPayload({ event: "APPROVE", body: "", comments, commitId: "aaa" });
+  assert.equal(f.comments, undefined);
+  assert.equal(f.body.split("\n").length, 2);
+});
+
+test("prompt, schema and claude args", () => {
+  const c = core.normalizeConfig({ review_language: "English", claude_model: "opus" });
+  assert.match(core.buildPrompt(c, null), /English/);
+  assert.equal(core.buildPrompt(c, "Custom {{language}}"), "Custom English");
+  const args = core.claudeArgs(c);
+  assert.deepEqual(args.slice(0, 2), ["--output-format", "json"]);
+  assert.deepEqual(JSON.parse(args[3]).required, ["approvable", "summary", "overall_comment", "inline_comments"]);
+  assert.deepEqual(args.slice(4), ["--model", "opus", "--tools", ""]);
+});
+
+test("helpers", () => {
+  assert.equal(core.safeKey("acme/api#7"), "acme_api_7");
+  assert.equal(core.ago(0, 90_000), "1m");
+  assert.equal(core.repoName("acme/api"), "api");
+});
+
+test("only_new_since_start folds what was open at start into older, shows later PRs and commits", () => {
+  const c = core.DEFAULT_CONFIG;
+  const other = pr({ key: "acme/api#8", number: 8, headRefOid: "x1" });
+  let { state, events } = core.reconcile(core.emptyState(), [pr(), other], 1, c, "s1");
+  assert.deepEqual(events, [], "the first poll only takes note");
+  assert.equal(core.olderCount(state), 2);
+  assert.equal(core.badgeOf(state.prs["acme/api#7"]), "older");
+  assert.equal(core.counts(state).actionable, 0, "older PRs do not count in the badge");
+  assert.deepEqual(core.groupEntries(state).main, []);
+
+  const fresh = pr({ key: "acme/web#1", repo: "acme/web", number: 1 });
+  ({ state, events } = core.reconcile(state, [pr(), other, fresh], 2, c, "s1"));
+  assert.deepEqual(core.groupEntries(state).main.map((e) => e.key), ["acme/web#1"]);
+  assert.equal(core.badgeOf(state.prs["acme/web#1"]), "new");
+  assert.deepEqual(events, [{ type: "new", key: "acme/web#1" }]);
+
+  ({ state, events } = core.reconcile(state, [pr({ headRefOid: "zzz" }), other, fresh], 3, c, "s1"));
+  assert.equal(state.prs["acme/api#7"].older, false, "new commits on an older PR bring it up");
+  assert.equal(core.badgeOf(state.prs["acme/api#7"]), "update");
+  assert.deepEqual(events, [{ type: "updated", key: "acme/api#7" }]);
+  assert.equal(core.olderCount(state), 1);
+
+  // A restart: untouched PRs become older, worked-on ones stay as they are.
+  state.prs["acme/web#1"] = { ...state.prs["acme/web#1"], status: STATUS.READY_APPROVABLE, review: { oid: "aaa", inline_comments: [] } };
+  ({ state, events } = core.reconcile(state, [pr({ headRefOid: "zzz" }), other, fresh], 4, c, "s2"));
+  const g = core.groupEntries(state);
+  assert.deepEqual(g.main.map((e) => e.key), ["acme/web#1"]);
+  assert.deepEqual(g.older.map((e) => e.key).sort(), ["acme/api#7", "acme/api#8"]);
+  assert.deepEqual(events, []);
+
+  // A request that is withdrawn and comes back counts as new.
+  ({ state } = core.reconcile(state, [fresh], 5, c, "s2"));
+  ({ state } = core.reconcile(state, [fresh, other], 6, c, "s2"));
+  assert.equal(core.badgeOf(state.prs["acme/api#8"]), "new");
+
+  // Turning the option off unfolds everything.
+  ({ state } = core.reconcile(state, [fresh, other, pr()], 7, core.normalizeConfig({ only_new_since_start: false }), "s2"));
+  assert.equal(core.olderCount(state), 0);
+});
+
+test("0.1.0 state with hidden baseline oids becomes older entries without toasts", () => {
+  const c = core.DEFAULT_CONFIG;
+  const q = core.effectiveQuery(c).query;
+  const legacy = { ...core.emptyState(), baseline: { session: "s1", query: q, oids: { "acme/api#7": "aaa", "acme/api#8": "x1" } } };
+  const { state, events } = core.reconcile(legacy, [pr(), pr({ key: "acme/api#8", number: 8, headRefOid: "x2" })], 1, c, "s1");
+  assert.equal(state.prs["acme/api#7"].older, true);
+  assert.equal(core.badgeOf(state.prs["acme/api#8"]), "update", "commits since the old baseline still show");
+  assert.deepEqual(events, [{ type: "updated", key: "acme/api#8" }]);
+  assert.equal(state.baseline.oids, undefined);
+});
+
+test("changing the repos folds the newly watched repos' open PRs into older", () => {
+  let c = core.normalizeConfig({ repos: ["acme/api"] });
+  let { state } = core.reconcile(core.emptyState(), [pr()], 1, c, "s1");
+  const web = pr({ key: "acme/web#1", repo: "acme/web", number: 1 });
+  c = core.normalizeConfig({ repos: ["acme/*"] });
+  ({ state } = core.reconcile(state, [pr(), web], 2, c, "s1"));
+  assert.equal(state.prs["acme/web#1"].older, true);
+  assert.deepEqual(core.groupEntries(state).main, []);
+});
+
+test("repo rules: matcher, query qualifiers and the length fallback", () => {
+  const c = core.normalizeConfig({ repos: ["acme/api", "Tools/*", "-tools/legacy", "bad rule", "acme/api"] });
+  assert.deepEqual(c.repos, ["acme/api", "Tools/*", "-tools/legacy"]);
+  const ok = core.repoMatcher(c.repos);
+  assert.equal(ok("acme/api"), true);
+  assert.equal(ok("acme/web"), false);
+  assert.equal(ok("tools/cli"), true);
+  assert.equal(ok("tools/legacy"), false);
+  assert.equal(core.repoMatcher([])("any/repo"), true);
+  assert.equal(core.repoMatcher(["-acme/api"])("acme/web"), true);
+
+  const q = core.effectiveQuery(c);
+  assert.equal(q.query, `${c.search_query} repo:acme/api user:Tools -repo:tools/legacy`);
+  assert.equal(q.limit, 50);
+
+  const many = core.normalizeConfig({ repos: Array.from({ length: 20 }, (_, i) => `some-organisation/repository-${i}`) });
+  const long = core.effectiveQuery(many);
+  assert.equal(long.query, many.search_query, "too long for GitHub: filter locally");
+  assert.equal(long.limit, 100);
+
+  const stdout = JSON.stringify({ data: { search: { nodes: [
+    { number: 1, url: "u", repository: { nameWithOwner: "acme/api" } },
+    { number: 2, url: "u", repository: { nameWithOwner: "acme/web" } },
+  ] } } });
+  assert.deepEqual(core.parseSearch(stdout, c).map((p) => p.key), ["acme/api#1"]);
+});
+
+test("unwatched repos drop their PRs", () => {
+  let { state } = core.reconcile(core.emptyState(), [pr()], 1, ALL);
+  ({ state } = core.reconcile(state, [], 2, core.normalizeConfig({ only_new_since_start: false, repos: ["other/x"] })));
+  assert.deepEqual(state.prs, {});
+});
+
+test("English is the default and both languages have every string", async () => {
+  const { LANGUAGES, strings } = await import("../mods/pr-center/strings.js");
+  assert.deepEqual(Object.keys(LANGUAGES.de).sort(), Object.keys(LANGUAGES.en).sort());
+  assert.equal(strings(core.DEFAULT_CONFIG.ui_language).review_now, "Review now");
+  assert.equal(core.DEFAULT_CONFIG.review_language, "English");
+  assert.match(core.buildPrompt(core.DEFAULT_CONFIG, null), /English/);
+});
+
+test("double-escaped line breaks from Claude are restored", () => {
+  const r = core.normalizeReview({ approvable: true, summary: "a\\n\\nb", overall_comment: "real\nbreak \\n kept", inline_comments: [{ path: "x", line: 1, body: "1.\\n2.", severity: "nit" }] });
+  assert.equal(r.summary, "a\n\nb");
+  assert.equal(r.overall_comment, "real\nbreak \\n kept");
+  assert.equal(r.inline_comments[0].body, "1.\n2.");
+});
+
+test("every string the view and service use exists in both languages", async () => {
+  const fs = await import("node:fs");
+  const { LANGUAGES } = await import("../mods/pr-center/strings.js");
+  const used = new Set();
+  for (const file of ["main.js", "service.js"]) {
+    const src = fs.readFileSync(new URL(`../mods/pr-center/${file}`, import.meta.url), "utf8");
+    for (const m of src.matchAll(/\b(?:this\.t|t|s)\.([a-z][a-z0-9_]*)\b/g)) used.add(m[1]);
+    for (const m of src.matchAll(/this\.t\[`badge_\$\{b\}`\]/g)) for (const b of ["new", "update", "reviewing", "approvable", "comments", "done"]) used.add(`badge_${b}`);
+  }
+  // `t` and `s` are also theme colors and sizes in the view; only check names that look like strings.
+  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
+  for (const key of used) {
+    if (themeOrSize.test(key)) continue;
+    for (const [lang, table] of Object.entries(LANGUAGES)) assert.ok(key in table, `${lang} is missing "${key}"`);
+  }
+});
+
+test("reviewer instructions: standing and per PR, last in the prompt", () => {
+  const plain = core.buildPrompt(core.DEFAULT_CONFIG, null);
+  assert.doesNotMatch(plain, /Instructions from the reviewer/);
+  const c = core.normalizeConfig({ review_instructions: "  Focus on security.  " });
+  const p = core.buildPrompt(c, null, "Ignore the generated files in dist/.");
+  assert.match(p, /### For every review\n\nFocus on security\.\n\n### For this pull request\n\nIgnore the generated files in dist\/\.$/);
+  assert.ok(p.indexOf("Focus on security") > p.indexOf("inline_comments"));
+  assert.match(core.buildPrompt(core.normalizeConfig({}), null, "Only this"), /For this pull request\n\nOnly this$/);
+  assert.doesNotMatch(core.buildPrompt(core.normalizeConfig({}), null, "Only this"), /For every review/);
+});

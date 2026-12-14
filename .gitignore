@@ -1,0 +1,5 @@
+.DS_Store
+node_modules/
+# Written by Herdr into installed mod folders
+jsconfig.json
+*.d.ts

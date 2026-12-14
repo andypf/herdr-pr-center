@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Unit tests (core logic)
+        run: node --test tests/
+
+      - name: Syntax check (all mod modules)
+        run: for f in mods/pr-center/*.js; do node --check "$f"; done
+
+      - name: Manifest is valid JSON
+        run: |
+          node -e 'JSON.parse(require("fs").readFileSync("mods/pr-center/mod.json","utf8"))'
+          node -e 'JSON.parse(require("fs").readFileSync("keys.json","utf8"))'
+
+      - name: ShellCheck
+        run: shellcheck mods/pr-center/bin/review-worker.sh scripts/link.sh
+
+      - name: Worker smoke test (fake gh and claude)
+        run: sh tests/worker-smoke.sh
