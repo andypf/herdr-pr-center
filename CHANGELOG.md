@@ -5,8 +5,11 @@
 ### New
 
 - **Ask about a review, in the panel.** Below the suggested comments, a question field sends
-  your question to the agent, which answers from the diff and its review (no tools, posts
-  nothing). The conversation stays with the review.
+  your question to the agent, which answers from the diff, its review and the conversation (no
+  tools, posts nothing), and can add new suggested comments or reword existing ones (by the id
+  shown on each card).
+- **Comments in English by default.** The instructions for the agent start with that; the
+  language setting now switches the panel only, and answers follow the question's language.
 - **Claude Code, Codex or OpenCode.** The settings page offers the agents that are installed
   (Herdr's own check) and greys out the rest. OpenCode runs as an agent with every permission
   denied; Codex in its read-only sandbox. Any other command works via `agent_command`.

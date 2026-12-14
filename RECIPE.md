@@ -60,20 +60,26 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   conversation as cards (9 px padding, 8 px radius): the person's in an `accent` tint labelled
   "You", the agent's on `raised` with its name, age and cost, rendered as Markdown; a failed
   answer in an `ansi1` tint. While the agent works, a pulsing "Claude Code is thinking…" card in
-  `working`. Then a 3..10-row textarea and, beside the hint "⌘/Ctrl+Enter sends. The agent sees
-  the diff and its review, nothing else, and posts nothing.", a 110 px primary "Ask" button.
+  `working`. An answer that changed comments ends with "+1 new comment · 1 reworded (see
+  Suggested comments)" in `ansi2`. Then a 3..10-row textarea and, beside the hint "⌘/Ctrl+Enter
+  sends. The agent knows the diff, its review and this conversation, can add or reword suggested
+  comments, and posts nothing.", a 110 px primary "Ask" button. Comment cards show their id
+  (`c0`, tiny `dim`) before the severity pill, and an `accent` "new" or "edited" pill when a
+  question added or reworded them.
 - **Settings page** (gear): a blocked box listing config.json problems, if any; then, each with
   a small uppercase `dim` title, chips (7 px radius, picked: `accent` border on an 18 % tint):
   - REVIEW AGENT: Claude Code, Codex, OpenCode; one that is not installed reads "Codex (not
     installed)" in `dim` and cannot be picked; a custom command shows when configured.
   - MODEL: Default/Haiku/Sonnet/Opus for Claude; Default (or the configured one) for the others,
     with "Other models: codex_model in config.json".
-  - INSTRUCTIONS FOR THE AGENT: a textarea, "Used for every review and every question."
+  - INSTRUCTIONS FOR THE AGENT: a textarea, "Used for every review and every question.",
+    holding "Write all review comments (summary, overall comment and inline comments) in
+    English." until the person writes their own.
   - GITHUB ACCOUNTS: one chip per host `gh` knows, "github.com · login", a broken one
     "github.example.com ⚠"; the hint says what is listed (review-requested:@me) and, per broken
     host, "login does not work, run gh auth login -h …".
   - ONLY THESE REPOSITORIES and IGNORE: textareas, one rule per line.
-  - LANGUAGE: English / Deutsch (panel and reviews together).
+  - PANEL LANGUAGE: English / Deutsch (the panel only).
   - REVIEW NEW PRS AUTOMATICALLY: On / Off.
   Footer: "More in config.json…" and "← Back to overview".
 - **Collapsed (46 px):** "PR", an expand icon, then round counters (min 24×22 px, radius 10,
@@ -107,7 +113,10 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   GitHub" and "← Back to overview". Posting buttons turn `blocked` and say "Sure? Click again: …"
   for 4 s; a second click posts.
 - "Ask" sends the field's text, empties it, and shows the answer when the agent is done
-  (seconds to a minute). The conversation belongs to the review: a new review clears it.
+  (seconds to a minute). The answer is in the language of the question. New comments from it
+  join the suggested comments (next ids, anchored against the diff, ticked unless nits);
+  reworded ones change in place and keep their tick. The conversation belongs to the review: a
+  new review clears it.
 - Keys only move: list `j`/`k`/arrows, `Enter`, `o`, `r`, `e`; detail `Esc`/`h`, `j`/`k` over
   comments, `Space` ticks, `o`; `-`/`=` text size. Reviews and posting have no single key. While
   a textarea has the keyboard every key is text, `Esc` leaves it (which saves a settings field),
@@ -158,6 +167,8 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
 - PR content is untrusted: put it inside `<pr_metadata>`/`<diff>` and say so in the prompt,
   also after a custom prompt. Give the agent no tools (OpenCode: an agent with every permission
   denied), and drop extra arguments that would undo that unless `allow_tools` is set.
+- A question's answer follows its own schema (`answer`, `new_comments`, `updated_comments`);
+  an agent that ignores it still gets its text shown, with no comment changes.
 - Answers come in three shapes: Claude's JSON envelope (`structured_output`, `result`,
   `total_cost_usd`), OpenCode's JSON lines (`text` parts, `step_finish` costs, `error`), plain
   text (Codex, a command). OpenCode has no schema option: put the schema into the prompt.
@@ -205,6 +216,8 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   `[APPROVABLE]` or `[COMMENTS]` with an English summary and anchored inline comments, and
   "Reviewed … by Claude Code (model) · $cost"; the same with Codex and OpenCode.
 - Asking a question shows "… is thinking…", then the agent's answer in Markdown with its cost.
+- "Look again at the tests and add a comment" adds a comment marked "new"; "word c0 shorter"
+  rewords c0, marked "edited"; both in English, the answer in the question's language.
 - Unticking a comment and posting leaves it out of the GitHub review; the PR then moves to
   Done as `[DONE]`.
 - A push to a reviewed PR turns it into `[UPDATE]` and marks the old review stale.

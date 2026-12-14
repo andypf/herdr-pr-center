@@ -101,10 +101,15 @@ with counters (comments, approvable, new, reviewing). The macOS Dock icon shows 
 PRs that need you, and a toast appears for new requests, new commits and finished reviews.
 
 **Ask about a review.** Below the suggested comments, *Ask Claude Code* (or Codex, OpenCode)
-takes a question: why a finding matters, whether a change is risky, a friendlier wording for a
-comment. The agent answers in the background with the same lockdown as the review: it sees the
-PR's metadata, the annotated diff, its own review and the conversation so far, and nothing else;
-it posts nothing. The conversation stays with the review until the PR is reviewed again.
+takes a question, and the agent answers from the whole context: the PR's metadata, the annotated
+diff, its review (each comment with the id shown on its card, `c0`, `c1`, …) and the conversation
+so far. It can also change the review: *"look again at the error handling"* can bring **new
+comments**, which join the suggested comments (marked *new*, anchored against the diff, ticked
+like the others), and *"word c2 more friendly"* **rewords** a comment in place (marked
+*edited*). The answer says what changed. It runs in the background with the same lockdown as
+the review and posts nothing; you still post with the buttons. Answers come in the language of
+your question, comments in English (see *Instructions*). The conversation stays with the review
+until the PR is reviewed again.
 
 **Settings** (⚙) hold only what most people change:
 
@@ -112,11 +117,11 @@ it posts nothing. The conversation stays with the review until the PR is reviewe
 |---|---|
 | Review agent | Claude Code, Codex or OpenCode; agents that are not installed are greyed out |
 | Model | Claude: Default, Haiku, Sonnet, Opus. Codex and OpenCode use their own default; set `codex_model` / `opencode_model` in config.json for another |
-| Instructions for the agent | Your standing instructions, for every review and every question (focus, tone, stack, strictness); they cannot change the answer format |
+| Instructions for the agent | Your standing instructions, for every review and every question (focus, tone, stack, strictness); they cannot change the answer format. By default: *Write all review comments (summary, overall comment and inline comments) in English.* |
 | GitHub accounts | Every host `gh` is logged into, each one on or off; a host whose login fails is marked with the command that fixes it |
 | Only these repositories | Empty: all. `owner/repo` or `owner/*` (a whole organisation), one per line |
 | Ignore | Repositories that never show, even when listed above |
-| Language | English or Deutsch, for the panel and the reviews |
+| Panel language | English or Deutsch; comments follow the instructions, answers the language of your question |
 | Review new PRs automatically | Off by default |
 
 Everything else is in config.json (*More in config.json…*). Problems there (unknown keys, wrong
@@ -168,9 +173,11 @@ Mod commands, also bindable in `keys.json` (e.g. `"alt-p": "pr-center.open"`):
      the JSON answer; `{schema}` in its arguments becomes the schema file's path.
    Arguments in `claude_extra_args` / `codex_extra_args` that would give the agent tools back are
    dropped (and reported) unless `allow_tools` is set.
-4. **Questions.** *Ask* writes one prompt (instructions, metadata, annotated diff, the review,
-   the last 12 messages, the question) into the job folder and runs `bin/ask-worker.sh` the same
-   way; the answer is Markdown.
+4. **Questions.** *Ask* writes one prompt (instructions, metadata, annotated diff, the review
+   with comment ids, the last 12 messages, the question) into the job folder and runs
+   `bin/ask-worker.sh` the same way. A second schema forces `answer` (Markdown),
+   `new_comments[]` (like the review's) and `updated_comments[] {id, body}`; the panel anchors
+   the new ones against the diff and puts both into the review.
 5. **Posting.** Before posting, the panel checks that the PR head is still the reviewed commit.
    An approval without inline comments runs `gh pr review --approve`. Anything with inline
    comments goes through `gh api --hostname <host> repos/{owner}/{repo}/pulls/{n}/reviews` (one
@@ -193,8 +200,8 @@ the rest is for config.json only. Changes apply on the next poll (⟳ to poll no
 | `ignore_repos` | `[]` | Never these (`"-owner/repo"` in `repos`, as in 0.1, still works and moves here) |
 | `agent` | `claude` | `claude`, `codex`, `opencode`, or `command` |
 | `claude_model` / `codex_model` / `opencode_model` | `null` | The model; `null` uses the agent's default. OpenCode takes `"provider/model"` |
-| `review_instructions` | `""` | Your instructions for the agent |
-| `review_language` / `ui_language` | `English` / `en` | Language of reviews and answers (`{{language}}` in prompts), and of the panel (`en`, `de`) |
+| `review_instructions` | `"Write all review comments (summary, overall comment and inline comments) in English."` | Your instructions for the agent |
+| `review_language` / `ui_language` | `English` / `en` | Language of the review's text (`{{language}}` in prompts), and of the panel (`en`, `de`) |
 | `auto_review` | `false` | Start reviews by itself for new and updated PRs |
 | `only_new_since_start` | `true` | PRs open when Herdr starts go under a folded *Older review requests* (`[OPEN]`, not in the Dock badge); reviewing one, or a new commit, moves it up |
 | `poll_interval_seconds` | `45` | Poll interval (15 to 3600) |

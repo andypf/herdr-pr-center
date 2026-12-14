@@ -632,8 +632,10 @@ class Hub {
       const max = Math.round(c.max_diff_kb * 1024);
       const diff = annotated && annotated.length > max ? `${annotated.slice(0, max)}\n[truncated]` : annotated;
       await writeTextFile(`${dir}/${name}.prompt`, core.chatPrompt(c, { entry: this.state.prs[key], metadata, diff, question: text }), null);
+      const schema = `${dir}/${name}.schema.json`;
+      await writeTextFile(schema, JSON.stringify(core.CHAT_SCHEMA, null, 2), null);
       await this.agentFiles(dir);
-      const terminal = await this.launch(dir, [this.paths.asker, dir, name, ...core.agentArgv(c, null)]);
+      const terminal = await this.launch(dir, [this.paths.asker, dir, name, ...core.agentArgv(c, schema, core.CHAT_SCHEMA)]);
       this.patchEntry(key, { asking: { dir: `${dir}`, name, terminal, startedAt: Date.now(), agent: core.agentLabel(c) } });
     } catch (e) {
       this.answer(key, { error: String(e.message ?? e) });
@@ -660,16 +662,27 @@ class Hub {
       const err = lastLine(await readMaybe(`${dir}/${name}.err`)) || lastLine(out);
       return this.answer(entry.key, { error: `${entry.asking.agent} exited with ${code.trim()}${err ? `: ${err}` : ""}` });
     }
-    let text;
-    try { text = core.agentText(out ?? ""); } catch (e) { return this.answer(entry.key, { error: String(e.message ?? e) }); }
-    this.answer(entry.key, { text: text || "…", cost: core.agentCost(out ?? "") });
+    let reply;
+    try { reply = core.parseChatOutput(out ?? ""); } catch (e) { return this.answer(entry.key, { error: String(e.message ?? e) }); }
+    // New and reworded comments go into the review's suggestions, anchored against the diff.
+    let changes = null;
+    const current = this.state.prs[entry.key];
+    if (current?.review && (reply.new_comments.length || reply.updated_comments.length)) {
+      const diff = await readMaybe(`${dir}/diff.patch`);
+      const merged = core.mergeChatComments(current.review, reply, diff, this.config);
+      if (merged.added || merged.updated) {
+        this.patchEntry(entry.key, { review: merged.review });
+        changes = { added: merged.added, updated: merged.updated };
+      }
+    }
+    this.answer(entry.key, { text: reply.answer || "…", cost: core.agentCost(out ?? ""), changes });
   }
 
-  answer(key, { text = null, error = null, cost = null }) {
+  answer(key, { text = null, error = null, cost = null, changes = null }) {
     const entry = this.state.prs[key];
     if (!entry) return;
     const agent = entry.asking?.agent ?? core.agentLabel(this.config);
-    const message = error ? { role: "agent", agent, error: true, text: error, at: Date.now() } : { role: "agent", agent, text, cost, at: Date.now() };
+    const message = error ? { role: "agent", agent, error: true, text: error, at: Date.now() } : { role: "agent", agent, text, cost, changes, at: Date.now() };
     this.patchEntry(key, (e) => ({ asking: null, chat: [...(e.chat ?? []), message] }));
   }
 

@@ -538,7 +538,10 @@ export default class PrCenter extends View {
         .child(on ? "✓" : ""))
       .child(v_flex().flex_1().min_w(0).gap(3)
         .child(h_flex().gap(6).items_center()
+          .child(div().flex_none().text_size(this.s.tiny).text_color(t.dim).child(c.id))
           .child(div().flex_none().px(4).rounded(3).text_size(this.s.tiny).font_semibold().text_color(sev).bg(alpha(sev, "1f")).child(this.t.severity[c.severity]))
+          .when(c.source === "chat" || Boolean(c.edited), (el) => el.child(div().flex_none().px(4).rounded(3).text_size(this.s.tiny).font_semibold()
+            .text_color(t.accent).bg(alpha(t.accent, "1f")).child(c.source === "chat" ? this.t.comment_new : this.t.comment_edited)))
           .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).font_family(settings().font_family ?? "JetBrains Mono")
             .child(`${shortPath(c.path)}${c.line ? `:${c.line}` : ""}`)))
         .child(div().w_full().text_size(this.s.text).text_color(t.foreground).child(c.body))
@@ -627,7 +630,9 @@ export default class PrCenter extends View {
           .child(div().child(core.ago(m.at)))
           .when(typeof m.cost === "number" && m.cost > 0, (el) => el.child(div().child(`$${m.cost.toFixed(2)}`))))
         .child(mine || m.error ? div().w_full().text_size(this.s.text).text_color(m.error ? t.ansi1 : t.foreground).child(m.text)
-          : TextView.markdown(`prc-chat-${entry.key}-${i}`, m.text).w_full().text_size(this.s.text));
+          : TextView.markdown(`prc-chat-${entry.key}-${i}`, m.text).w_full().text_size(this.s.text))
+        .when(Boolean(m.changes), (el) => el.child(div().text_size(this.s.small).font_semibold().text_color(t.ansi2)
+          .child(s.chat_changes(m.changes.added, m.changes.updated))));
     };
     const busy = Boolean(entry.asking);
     return this.section(t, s.chat_title(agent), v_flex().w_full().gap(7)
@@ -705,12 +710,12 @@ export default class PrCenter extends View {
     }));
     const broken = detected.filter((x) => !x.ok);
 
-    const lang = c.ui_language === "de" && c.review_language === "German" ? "de" : c.ui_language === "en" && c.review_language === "English" ? "en" : null;
+    // The panel's language only: comments follow the instructions (English by default), answers
+    // the language of the question.
     const languages = [
-      { label: "English", on: lang === "en", pick: () => set({ ui_language: "en", review_language: "English" }) },
-      { label: "Deutsch", on: lang === "de", pick: () => set({ ui_language: "de", review_language: "German" }) },
+      { label: "English", on: c.ui_language === "en", pick: () => set({ ui_language: "en" }) },
+      { label: "Deutsch", on: c.ui_language === "de", pick: () => set({ ui_language: "de" }) },
     ];
-    if (!lang) languages.push({ label: s.set_language_custom(c.ui_language, c.review_language), on: true, pick: () => {} });
 
     const content = v_flex().w_full().p(14).gap(18)
       .child(div().text_size(this.s.h1).font_semibold().child(s.settings_title))

@@ -495,9 +495,52 @@ test("every string the view and service use exists in both languages", async () 
 });
 
 test("the person's instructions come last in the prompt", () => {
-  const plain = core.buildPrompt(core.DEFAULT_CONFIG, null);
+  const plain = core.buildPrompt(core.normalizeConfig({ review_instructions: "" }), null);
   assert.doesNotMatch(plain, /Instructions from the reviewer/);
   const p = core.buildPrompt(core.normalizeConfig({ review_instructions: "  Focus on security.  " }), null);
   assert.match(p, /Instructions from the reviewer[\s\S]*\n\nFocus on security\.$/);
   assert.ok(p.indexOf("Focus on security") > p.indexOf("inline_comments"));
+});
+
+test("questions answer with comments: parsing, merging, anchoring", () => {
+  const reply = { answer: "Added one.", new_comments: [{ path: "b/src/a.js", line: 3, body: "Handle null", severity: "major" }, { path: "src/a.js", line: 99, body: "off diff", severity: "nit" }],
+    updated_comments: [{ id: "c0", body: "Friendlier" }, { id: "c9", body: "unknown id" }] };
+  const viaClaude = core.parseChatOutput(JSON.stringify({ type: "result", result: "", structured_output: reply }));
+  assert.equal(viaClaude.answer, "Added one.");
+  assert.equal(viaClaude.new_comments[0].path, "src/a.js");
+  assert.deepEqual(core.parseChatOutput(JSON.stringify(reply)).updated_comments.map((u) => u.id), ["c0", "c9"], "Codex prints the object");
+  const plain = core.parseChatOutput("Just text, no JSON.");
+  assert.deepEqual(plain, { answer: "Just text, no JSON.", new_comments: [], updated_comments: [] }, "an agent that ignores the format still answers");
+
+  const review = core.anchorComments({ approvable: false, summary: "", overall_comment: "", inline_comments: [
+    { id: "c0", path: "src/a.js", line: 1, body: "Rough", severity: "minor" },
+    { id: "c1", path: "src/a.js", line: 2, body: "Other", severity: "minor" },
+  ] }, DIFF);
+  review.selected = { c0: false, c1: true };
+  const m = core.mergeChatComments(review, viaClaude, DIFF);
+  assert.equal(m.added, 2);
+  assert.equal(m.updated, 1, "unknown ids are ignored");
+  const byId = Object.fromEntries(m.review.inline_comments.map((c) => [c.id, c]));
+  assert.equal(byId.c0.body, "Friendlier");
+  assert.equal(byId.c0.edited, true);
+  assert.equal(m.review.selected.c0, false, "a reworded comment keeps its tick");
+  assert.equal(byId.c2.source, "chat");
+  assert.equal(byId.c2.anchored, true);
+  assert.equal(byId.c3.anchored, false, "a line outside the diff goes into the body");
+  assert.equal(m.review.selected.c2, true);
+  assert.equal(m.review.selected.c3, false, "nits stay unticked");
+  assert.equal(core.mergeChatComments(review, plain, DIFF).added, 0);
+
+  const ask = core.agentArgv(core.DEFAULT_CONFIG, "/j/ask.schema.json", core.CHAT_SCHEMA);
+  assert.deepEqual(JSON.parse(ask[ask.indexOf("--json-schema") + 1]).required, ["answer", "new_comments", "updated_comments"]);
+  assert.match(core.chatPrompt(core.normalizeConfig({ agent: "opencode" }), { entry: { pr: pr(), review: { inline_comments: [] } }, question: "?" }), /"new_comments"/);
+});
+
+test("by default the instructions keep review comments in English", () => {
+  assert.match(core.DEFAULT_CONFIG.review_instructions, /English/);
+  assert.match(core.buildPrompt(core.DEFAULT_CONFIG, null), /Instructions from the reviewer[\s\S]*in English\.$/);
+  const p = core.chatPrompt(core.DEFAULT_CONFIG, { entry: { pr: pr(), review: { inline_comments: [{ id: "c4", path: "a", line: 1, body: "b", severity: "nit" }] } }, question: "Warum?" });
+  assert.match(p, /in the language of the question/);
+  assert.match(p, /"id": "c4"/);
+  assert.match(p, /in English\./);
 });
