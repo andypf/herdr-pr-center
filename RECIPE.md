@@ -78,7 +78,15 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
   - GITHUB ACCOUNTS: one chip per host `gh` knows, "github.com · login", a broken one
     "github.example.com ⚠"; the hint says what is listed (review-requested:@me) and, per broken
     host, "login does not work, run gh auth login -h …".
-  - ONLY THESE REPOSITORIES and IGNORE: textareas, one rule per line.
+  - REPOSITORIES: a bordered box (8 px radius) listing every repository review requests came
+    from (remembered in state.json `knownRepos` for 60 days, also when unticked), grouped by
+    owner, case-insensitively sorted. Owner rows: a 16 px checkbox (ticked, empty, or "–" on an
+    18 % accent tint when partly ticked), the owner semibold, and on the right in `dim` "3 repos ·
+    github.example.com" (hosts other than github.com). Repo rows, indented 28 px: checkbox, name,
+    "9 PRs". Rows highlight on hover; a click toggles and polls at once. Unticking a repo adds
+    `owner/repo` to `ignore_repos`; unticking an owner replaces its entries with `owner/*`;
+    ticking a repo inside an unticked owner turns `owner/*` into its other known repos. The hint:
+    unticked never show, new ones show ticked.
   - PANEL LANGUAGE: English / Deutsch (the panel only).
   - REVIEW NEW PRS AUTOMATICALLY: On / Off.
   Footer: "More in config.json…" and "← Back to overview".
@@ -200,6 +208,10 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
 - GitHub requires a body for COMMENT reviews, and refuses to let you approve your own PR.
 - A new string key must exist in `strings.js` for both languages; a test checks every key the
   view uses.
+- The repository list cannot come from the search alone: unticked repos are no longer found.
+  Remember every repository seen (`knownRepos`), seeded from the PRs of an older state.
+- The mod runtime may lack `Intl`: `localeCompare` options are ignored, so sort by lowercased
+  names.
 - The name `pr-center` is in `core.js` (`MOD`), `mod.json` (palette commands) and `keys.json`;
   installing under another name means changing all three. On Linux bind `ctrl-shift-g`.
 
@@ -212,6 +224,8 @@ base−2.5 (10.5), rail labels base−3.5. The header does not scale.
 - A host with a broken login shows "⚠ host: …" in the status line and on the settings page,
   while the other hosts' PRs keep updating.
 - The settings page greys out agents that are not installed.
+- Unticking a repository in the settings removes its PRs within a poll and keeps it listed,
+  unticked; ticking it brings them back.
 - Opening a PR and pressing "Review now" shows `[REVIEWING...]`, then within a few minutes
   `[APPROVABLE]` or `[COMMENTS]` with an English summary and anchored inline comments, and
   "Reviewed … by Claude Code (model) · $cost"; the same with Codex and OpenCode.

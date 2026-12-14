@@ -119,8 +119,7 @@ until the PR is reviewed again.
 | Model | Claude: Default, Haiku, Sonnet, Opus. Codex and OpenCode use their own default; set `codex_model` / `opencode_model` in config.json for another |
 | Instructions for the agent | Your standing instructions, for every review and every question (focus, tone, stack, strictness); they cannot change the answer format. By default: *Write all review comments (summary, overall comment and inline comments) in English.* |
 | GitHub accounts | Every host `gh` is logged into, each one on or off; a host whose login fails is marked with the command that fixes it |
-| Only these repositories | Empty: all. `owner/repo` or `owner/*` (a whole organisation), one per line |
-| Ignore | Repositories that never show, even when listed above |
+| Repositories | Every repository your review requests came from, grouped by owner (organisation or user), each with a checkbox and its PR count. Untick one and its PRs never show; untick an owner and none of its repositories do, also future ones. New repositories come ticked, so you miss nothing. The panel remembers repositories for 60 days after their last request, also unticked ones |
 | Panel language | English or Deutsch; comments follow the instructions, answers the language of your question |
 | Review new PRs automatically | Off by default |
 
@@ -196,8 +195,8 @@ the rest is for config.json only. Changes apply on the next poll (⟳ to poll no
 | Key | Default | Meaning |
 |---|---|---|
 | `github_hosts` | `[]` | Hosts to search; empty: every host whose `gh` login works |
-| `repos` | `[]` | Only these repositories (`"owner/repo"`, `"owner/*"`); empty: all |
-| `ignore_repos` | `[]` | Never these (`"-owner/repo"` in `repos`, as in 0.1, still works and moves here) |
+| `ignore_repos` | `[]` | The unticked repositories (`"owner/repo"`, `"owner/*"` for a whole owner); `"-owner/repo"` in `repos`, as in 0.1, still works and moves here |
+| `repos` | `[]` | config.json only: limit the search to these (`"owner/repo"`, `"owner/*"`); empty: all. The settings page notes when it is set |
 | `agent` | `claude` | `claude`, `codex`, `opencode`, or `command` |
 | `claude_model` / `codex_model` / `opencode_model` | `null` | The model; `null` uses the agent's default. OpenCode takes `"provider/model"` |
 | `review_instructions` | `"Write all review comments (summary, overall comment and inline comments) in English."` | Your instructions for the agent |

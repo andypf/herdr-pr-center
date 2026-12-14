@@ -16,10 +16,12 @@
 - **Every GitHub account.** The panel searches every host `gh` is logged into (github.com and
   GitHub Enterprise), each one on or off in the settings. A host whose login fails is marked
   with the command that fixes it, and does not hold up the others.
-- **Only these / Ignore.** Two repository lists in the settings (`repos`, `ignore_repos`).
+- **Repositories with checkboxes.** The settings list every repository your review requests
+  came from, grouped by owner; untick a repository or a whole owner to hide it. New ones come
+  ticked (`ignore_repos`; a whitelist `repos` stays available in config.json).
 - **Repo pills** above the list narrow it to one repository.
 - **Fewer settings.** The settings page has the agent, model, your instructions for the agent,
-  GitHub accounts, the two repository lists, language and auto review; everything else is in
+  GitHub accounts, repositories, panel language and auto review; everything else is in
   config.json, whose problems show in the status line.
 - **Cost limit.** `max_review_cost_usd` (2 by default) caps every Claude run.
 

@@ -544,3 +544,47 @@ test("by default the instructions keep review comments in English", () => {
   assert.match(p, /"id": "c4"/);
   assert.match(p, /in English\./);
 });
+
+test("repository checkboxes: memory, groups, ticking repos and owners", () => {
+  const a = pr({ repo: "acme/api", key: "acme/api#1", number: 1 });
+  const w = pr({ repo: "acme/web", key: "acme/web#2", url: "https://github.com/acme/web/pull/2" });
+  const x = pr({ repo: "sapcc/juno", key: "github.wdf.sap.corp/sapcc/juno#3", host: "github.wdf.sap.corp", url: "https://github.wdf.sap.corp/sapcc/juno/pull/3" });
+  let known = core.rememberRepos({}, [a, w, x], 1000);
+  assert.deepEqual(Object.keys(known).sort(), ["acme/api", "acme/web", "sapcc/juno"]);
+  assert.deepEqual(known["sapcc/juno"].hosts, ["github.wdf.sap.corp"]);
+
+  let c = core.normalizeConfig({});
+  let tree = core.repoTree(known, c, [a, a, w], 1000);
+  assert.deepEqual(tree.map((g) => [g.owner, g.state, g.repos.map((r) => `${r.name}:${r.on}:${r.count}`)]),
+    [["acme", "on", ["api:true:2", "web:true:1"]], ["sapcc", "on", ["juno:true:0"]]]);
+
+  // Unticking a repo ignores it; the group turns mixed and the repo stays listed.
+  c = core.normalizeConfig({ ignore_repos: core.toggleRepo(c, "acme/web", false) });
+  assert.deepEqual(c.ignore_repos, ["acme/web"]);
+  tree = core.repoTree(known, c, [a], 2000);
+  assert.equal(tree[0].state, "mixed");
+  assert.equal(tree[0].repos.find((r) => r.name === "web").on, false);
+
+  // Unticking the owner ignores owner/* instead of single repos; ticking one inside brings only it back.
+  c = core.normalizeConfig({ ignore_repos: core.toggleOwner(c, "acme", false) });
+  assert.deepEqual(c.ignore_repos, ["acme/*"]);
+  assert.equal(core.repoTree(known, c, [], 2000)[0].state, "off");
+  c = core.normalizeConfig({ ignore_repos: core.toggleRepo(c, "acme/api", true, known) });
+  assert.deepEqual(c.ignore_repos, ["acme/web"]);
+  c = core.normalizeConfig({ ignore_repos: core.toggleOwner(c, "acme", true) });
+  assert.deepEqual(c.ignore_repos, []);
+
+  assert.deepEqual(core.repoTree(core.rememberRepos({}, [pr({ repo: "Zeta/a" }), pr({ repo: "alpha/b" }), pr({ repo: "Beta/c" })], 1), core.DEFAULT_CONFIG, [], 1).map((g) => g.owner),
+    ["alpha", "Beta", "Zeta"], "owners sort without regard to case");
+
+  // A rule for a repo never seen still shows, ticked off; old repos fall out unless ignored.
+  c = core.normalizeConfig({ ignore_repos: ["tools/*", "other/lib"] });
+  tree = core.repoTree(known, c, [], 1000 + (core.KNOWN_REPO_DAYS + 1) * 86400000);
+  assert.deepEqual(tree.map((g) => [g.owner, g.state, g.repos.map((r) => r.name)]), [["other", "off", ["lib"]], ["tools", "off", []]]);
+
+  // The memory comes from the PRs in an old state, and grows with every poll.
+  const s = core.normalizeState({ prs: { "acme/api#1": { key: "acme/api#1", pr: a, status: STATUS.NEW_OR_UPDATED } } });
+  assert.ok(s.knownRepos["acme/api"]);
+  const { state } = core.reconcile(s, [w], 5, ALL);
+  assert.ok(state.knownRepos["acme/web"] && state.knownRepos["acme/api"]);
+});

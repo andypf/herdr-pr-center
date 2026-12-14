@@ -204,13 +204,6 @@ export default class PrCenter extends View {
   makeStandingField() {
     this.standingArea = this.textArea(this.t.instr_placeholder, "",
       (v) => { if (v !== this.hub.config.review_instructions) this.hub.setConfig({ review_instructions: v }); });
-    this.reposArea = this.textArea(this.t.set_repos_placeholder, "", (v) => this.saveRepos("repos", v));
-    this.ignoreArea = this.textArea(this.t.set_ignore_placeholder, "", (v) => this.saveRepos("ignore_repos", v));
-  }
-
-  saveRepos(key, text) {
-    const list = core.parseRepoList(text).map((r) => r.replace(/^-/, ""));
-    if (JSON.stringify(list) !== JSON.stringify(this.hub.config[key])) this.hub.setConfig({ [key]: list });
   }
 
   // The settings fields show config.json as it is now (it may have been edited by hand).
@@ -218,8 +211,6 @@ export default class PrCenter extends View {
     if (this.typing) return;
     const c = this.hub.config;
     this.standingArea.set_value(c.review_instructions);
-    this.reposArea.set_value(c.repos.join("\n"));
-    this.ignoreArea.set_value(c.ignore_repos.join("\n"));
   }
 
   // A multi-line field that saves when it loses the keyboard.
@@ -677,6 +668,45 @@ export default class PrCenter extends View {
       .when(Boolean(hint), (el) => el.children(String(hint).split("\n").map((line) => div().text_size(this.s.small).text_color(t.dim).child(line))));
   }
 
+  // A 16 px checkbox: ticked, empty, or "–" for a group whose repos are partly ticked.
+  checkbox(t, state) {
+    const on = state === "on" || state === true, mixed = state === "mixed";
+    return div().flex_none().w(16).h(16).rounded(3).flex().items_center().justify_center().text_size(this.s.tiny)
+      .border_1().border_color(on || mixed ? t.accent : t.input ?? t.border).bg(on ? t.accent : mixed ? alpha(t.accent, "2e") : CLEAR)
+      .text_color(on ? t.accent_foreground : t.accent).child(on ? "✓" : mixed ? "–" : "");
+  }
+
+  // Every repository review requests came from, by owner, each with a checkbox: unticked ones
+  // are ignored; new ones come ticked.
+  repoList(t) {
+    const h = this.hub, c = h.config, s = this.t;
+    const tree = core.repoTree(h.state.knownRepos, c, Object.values(h.state.prs).map((e) => e.pr));
+    if (!tree.length) return div().text_size(this.s.text).text_color(t.dim).child(s.set_repos_empty);
+    // Poll at once, so the list follows the boxes.
+    const set = (ignore_repos) => h.setConfig({ ignore_repos }).then(() => h.refresh());
+    const row = (id, indent, state, label, meta, onClick) => h_flex().id(id).w_full().gap(8).items_center().pl(indent).pr(8).py(4).rounded(6)
+      .cursor_pointer().hover((st) => st.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => { onClick(); cx.notify(); })
+      .child(this.checkbox(t, state))
+      .child(label)
+      .child(div().flex_1())
+      .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(this.s.small).text_color(t.dim).child(meta)));
+    const out = [];
+    for (const g of tree) {
+      const hosts = g.hosts.filter((x) => x !== core.DEFAULT_HOST);
+      out.push(row(`set-org-${g.owner}`, 4, g.state,
+        div().text_size(this.s.text).font_semibold().text_color(g.state === "off" ? t.muted : t.foreground).child(g.owner),
+        [g.repos.length ? s.set_repos_count(g.repos.length) : s.set_repos_all, ...hosts].join(" · "),
+        () => set(core.toggleOwner(c, g.owner, g.state !== "on"))));
+      for (const r of g.repos) {
+        out.push(row(`set-repo-${r.repo}`, 28, g.state === "off" ? false : r.on,
+          div().text_size(this.s.text).text_color(r.on && g.state !== "off" ? t.foreground : t.muted).truncate().child(r.name),
+          r.count ? s.pr_count(r.count) : null,
+          () => set(core.toggleRepo(c, r.repo, !(r.on && g.state !== "off"), h.state.knownRepos))));
+      }
+    }
+    return v_flex().w_full().gap(1).p(4).rounded(8).border_1().border_color(t.border).children(out);
+  }
+
   // Only what most people change; everything else is in config.json ("Edit config.json…").
   settingsPage(t) {
     const h = this.hub, c = h.config, s = this.t;
@@ -728,8 +758,7 @@ export default class PrCenter extends View {
       .child(this.settingRow(t, s.set_instructions, this.field(t, "prc-instr", this.standingArea), s.set_instructions_hint))
       .child(this.settingRow(t, s.set_hosts, detected.length ? chips("set-host", hosts) : div().text_size(this.s.text).text_color(t.muted).child(searched.join(", ")),
         [s.set_hosts_hint, ...broken.map((x) => s.set_host_broken(x.host))].join("\n")))
-      .child(this.settingRow(t, s.set_repos, this.field(t, "prc-repos", this.reposArea), s.set_repos_hint))
-      .child(this.settingRow(t, s.set_ignore, this.field(t, "prc-ignore", this.ignoreArea), s.set_ignore_hint))
+      .child(this.settingRow(t, s.set_repos, this.repoList(t), [s.set_repos_hint, c.repos.length ? s.set_repos_limited(c.repos.join(", ")) : null].filter(Boolean).join("\n")))
       .child(this.settingRow(t, s.set_language, chips("set-lang", languages)))
       .child(this.settingRow(t, s.set_auto_review, chips("set-auto", [
         { label: s.on, on: c.auto_review, pick: () => set({ auto_review: true }) },

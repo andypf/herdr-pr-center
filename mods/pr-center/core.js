@@ -161,6 +161,93 @@ export function effectiveQuery(config, plain = false) {
   return { query: config.search_query.trim(), limit: 100 };
 }
 
+// ---- Repositories the person has seen ----
+
+// How long a repository stays in the settings' list after its last review request.
+export const KNOWN_REPO_DAYS = 60;
+
+// Every repository review requests came from, with its hosts and when it was last seen, so the
+// settings can list it with a checkbox, also after it was unticked (and so is no longer found).
+export function rememberRepos(known, prs, now = Date.now()) {
+  const out = { ...known };
+  for (const pr of prs) {
+    if (!pr?.repo) continue;
+    const id = pr.repo.toLowerCase();
+    const host = pr.host ?? hostOf(pr.url);
+    const old = out[id];
+    out[id] = { repo: pr.repo, hosts: [...new Set([...(old?.hosts ?? []), host])].sort(), lastSeen: Math.max(old?.lastSeen ?? 0, now) };
+  }
+  return out;
+}
+
+const ruleHits = (rule, owner, name) => {
+  const r = parseRepoRule(rule);
+  return r.owner === owner.toLowerCase() && (r.name === "*" || (name !== null && r.name === name.toLowerCase()));
+};
+
+// The settings' repository list: one group per owner (organisation or user), its repositories
+// below, each ticked unless ignored. A group is "on", "off" or "mixed". Ignored rules for repos
+// never seen still show, so they can be ticked again.
+export function repoTree(known, config, prs = [], now = Date.now()) {
+  const counts = new Map();
+  for (const pr of prs) counts.set(pr.repo.toLowerCase(), (counts.get(pr.repo.toLowerCase()) ?? 0) + 1);
+  const repos = new Map();
+  for (const [id, k] of Object.entries(known ?? {})) {
+    const ignored = config.ignore_repos.some((r) => ruleHits(r, k.repo.split("/")[0], k.repo.split("/")[1]));
+    if (!ignored && now - (k.lastSeen ?? 0) > KNOWN_REPO_DAYS * 86400000 && !counts.has(id)) continue;
+    repos.set(id, { repo: k.repo, hosts: k.hosts ?? [] });
+  }
+  for (const rule of config.ignore_repos) {
+    const [owner, name = "*"] = rule.split("/");
+    if (name !== "*" && !repos.has(rule.toLowerCase())) repos.set(rule.toLowerCase(), { repo: rule, hosts: [] });
+    if (name === "*" && ![...repos.values()].some((r) => r.repo.split("/")[0].toLowerCase() === owner.toLowerCase())) repos.set(`${owner.toLowerCase()}/*`, { repo: `${owner}/*`, hosts: [], placeholder: true });
+  }
+  const groups = new Map();
+  for (const r of repos.values()) {
+    const owner = r.repo.split("/")[0];
+    const key = owner.toLowerCase();
+    if (!groups.has(key)) groups.set(key, { owner, hosts: new Set(), repos: [] });
+    const g = groups.get(key);
+    r.hosts.forEach((h) => g.hosts.add(h));
+    if (r.placeholder) continue;
+    const name = r.repo.split("/")[1];
+    g.repos.push({ repo: r.repo, name, on: !config.ignore_repos.some((rule) => ruleHits(rule, owner, name)), count: counts.get(r.repo.toLowerCase()) ?? 0 });
+  }
+  return [...groups.values()].map((g) => {
+    const wholeOff = config.ignore_repos.some((rule) => ruleHits(rule, g.owner, null));
+    const on = g.repos.filter((r) => r.on).length;
+    const state = wholeOff || (g.repos.length && !on) ? "off" : on === g.repos.length ? "on" : "mixed";
+    return { owner: g.owner, hosts: [...g.hosts].sort(), state, repos: g.repos.sort((a, b) => byName(a.name, b.name)) };
+  }).sort((a, b) => byName(a.owner, b.owner));
+}
+
+// Case-insensitive, without Intl (the mod runtime may not have it).
+const byName = (a, b) => { const x = a.toLowerCase(), y = b.toLowerCase(); return x < y ? -1 : x > y ? 1 : 0; };
+
+const sameOwner = (rule, owner) => rule.split("/")[0].toLowerCase() === owner.toLowerCase();
+
+// The ignore list after ticking or unticking a whole owner: off ignores "owner/*" (replacing its
+// single repos), on removes every rule of that owner.
+export function toggleOwner(config, owner, tick) {
+  const rest = config.ignore_repos.filter((r) => !sameOwner(r, owner));
+  return tick ? rest : [...rest, `${owner}/*`];
+}
+
+// The ignore list after ticking or unticking one repository. Ticking one inside an ignored
+// owner turns "owner/*" into its other known repositories, so only this one comes back.
+export function toggleRepo(config, repo, tick, known = {}) {
+  const [owner, name] = repo.split("/");
+  const hits = (r) => r.toLowerCase() === repo.toLowerCase();
+  if (!tick) return config.ignore_repos.some(hits) ? config.ignore_repos : [...config.ignore_repos, repo];
+  const wildcard = config.ignore_repos.find((r) => sameOwner(r, owner) && r.split("/")[1] === "*");
+  let list = config.ignore_repos.filter((r) => !hits(r) && r !== wildcard);
+  if (wildcard) {
+    const siblings = Object.values(known).map((k) => k.repo).filter((r) => sameOwner(r, owner) && r.split("/")[1].toLowerCase() !== name.toLowerCase());
+    list = [...list, ...siblings.filter((r) => !list.some((x) => x.toLowerCase() === r.toLowerCase()))];
+  }
+  return list;
+}
+
 // ---- GitHub hosts ----
 
 export const DEFAULT_HOST = "github.com";
@@ -281,7 +368,7 @@ export function parseSearch(stdout, config = DEFAULT_CONFIG, host = DEFAULT_HOST
 // ---- State machine ----
 
 export const STATE_VERSION = 1;
-export const emptyState = () => ({ version: STATE_VERSION, prs: {}, baseline: null, lastPollAt: null, lastError: null });
+export const emptyState = () => ({ version: STATE_VERSION, prs: {}, knownRepos: {}, baseline: null, lastPollAt: null, lastError: null });
 
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const VALID_STATUS = new Set(Object.values(STATUS));
@@ -312,6 +399,8 @@ export function normalizeState(raw) {
     }
   }
   if (isObject(raw.baseline)) out.baseline = raw.baseline;
+  // Older states had no memory of repositories: start it from the PRs they hold.
+  out.knownRepos = rememberRepos(isObject(raw.knownRepos) ? raw.knownRepos : {}, Object.values(out.prs).map((e) => e.pr), Number(raw.lastPollAt) || 0);
   if (Number.isFinite(raw.lastPollAt)) out.lastPollAt = raw.lastPollAt;
   if (isObject(raw.lastError)) out.lastError = raw.lastError;
   return out;
@@ -367,7 +456,7 @@ const settledOid = (entry) => entry.status === STATUS.DONE ? entry.done?.oid : e
 // `hosts`: the hosts searched (PRs of other hosts go); `failedHosts`: hosts whose search failed
 // this time, whose PRs stay as they were.
 export function reconcile(state, prs, now = Date.now(), config = DEFAULT_CONFIG, session = null, { hosts = null, failedHosts = [] } = {}) {
-  const next = { ...state, prs: { ...state.prs }, lastPollAt: now, lastError: null };
+  const next = { ...state, prs: { ...state.prs }, knownRepos: rememberRepos(state.knownRepos ?? {}, prs, now), lastPollAt: now, lastError: null };
   const events = [];
   const seen = new Set();
   // What is searched: the query and, beyond github.com alone, the hosts. When it changes, the
