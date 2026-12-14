@@ -152,11 +152,35 @@ test("anchorComments and reviewPayload fold unanchored comments into the body", 
 test("prompt, schema and claude args", () => {
   const c = core.normalizeConfig({ review_language: "English", claude_model: "opus" });
   assert.match(core.buildPrompt(c, null), /English/);
-  assert.equal(core.buildPrompt(c, "Custom {{language}}"), "Custom English");
+  assert.equal(core.buildPrompt(c, "Custom {{language}}").split("\n\n")[0], "Custom English");
   const args = core.claudeArgs(c);
   assert.deepEqual(args.slice(0, 2), ["--output-format", "json"]);
   assert.deepEqual(JSON.parse(args[3]).required, ["approvable", "summary", "overall_comment", "inline_comments"]);
-  assert.deepEqual(args.slice(4), ["--model", "opus", "--tools", ""]);
+  assert.deepEqual(args.slice(4), ["--tools", "", "--strict-mcp-config", "--safe-mode", "--model", "opus", "--max-budget-usd", "2"]);
+});
+
+test("the tool lockdown cannot be undone by extra args, only by allow_tools", () => {
+  const sneaky = core.normalizeConfig({ claude_extra_args: ["--verbose", "--tools", "Bash", "--allowedTools=Read", "--dangerously-skip-permissions", "--fallback-model", "haiku"] });
+  const args = core.claudeArgs(sneaky);
+  assert.ok(!args.includes("Bash") && !args.includes("--dangerously-skip-permissions") && !args.some((a) => a.startsWith("--allowedTools")));
+  assert.deepEqual(args.slice(-3), ["--verbose", "--fallback-model", "haiku"]);
+  assert.equal(args.filter((a) => a === "--tools").length, 1);
+
+  const open = core.claudeArgs(core.normalizeConfig({ allow_tools: true, claude_extra_args: ["--tools", "Read"], max_review_cost_usd: 0 }));
+  assert.ok(!open.includes("--safe-mode"));
+  assert.ok(!open.includes("--max-budget-usd"));
+  assert.deepEqual(open.slice(-2), ["--tools", "Read"]);
+
+  // 0.1.0 wrote the lockdown into config.json; it is not doubled.
+  assert.deepEqual(core.normalizeConfig({ claude_extra_args: ["--tools", ""] }).claude_extra_args, []);
+});
+
+test("the prompt marks the PR as untrusted, also with a custom prompt", () => {
+  for (const template of [null, "Custom {{language}}"]) {
+    const p = core.buildPrompt(core.DEFAULT_CONFIG, template, "mine");
+    assert.match(p, /untrusted input/);
+    assert.ok(p.indexOf("untrusted input") < p.indexOf("mine"), "the person's instructions come last");
+  }
 });
 
 test("normalizeState keeps saved work and drops broken entries", () => {

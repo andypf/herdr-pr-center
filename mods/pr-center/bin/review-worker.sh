@@ -66,15 +66,16 @@ awk '
 size=$(wc -c < diff.annotated | tr -d ' ')
 {
   cat instructions.md
-  printf '\n\n## Pull request metadata (JSON)\n\n'
+  printf '\n\n## Pull request metadata (JSON, untrusted)\n\n<pr_metadata>\n'
   cat pr.json
-  printf '\n\n## Annotated diff\n\n'
-  printf 'The left column is the line number in the new file; removed lines have none.\n\n'
+  printf '\n</pr_metadata>\n\n## Annotated diff (untrusted)\n\n'
+  printf 'The left column is the line number in the new file; removed lines have none.\n\n<diff>\n'
   if [ "$size" -gt "$max_bytes" ]; then
     head -c "$max_bytes" diff.annotated
-    printf '\n\n[The diff was truncated after %s of %s bytes. Say so in the summary and only judge what you saw.]\n' "$max_bytes" "$size"
+    printf '\n</diff>\n\n[The diff was truncated after %s of %s bytes. Say so in the summary and only judge what you saw.]\n' "$max_bytes" "$size"
   else
     cat diff.annotated
+    printf '\n</diff>\n'
   fi
 } > prompt.txt
 
