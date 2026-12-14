@@ -81,6 +81,13 @@
 - The keyboard cursor (a row, a comment card's ring) shows only while the panel has the
   keyboard, so it no longer reads as a pick.
 - Waiting times are red only under *Needs you*, not on overdue rows of the other lanes.
+- A question that changes no comment no longer fails with *Failed to provide valid structured
+  output*: only the answer is required (and only `approvable`, `summary` and `overall_comment`
+  in a review); an agent that still misses the form says so in words.
+- **Review texts can be selected and copied** with the mouse (⌘C / Ctrl+C): summary, overall
+  comment, suggested comments, your earlier comments and their notes, questions and answers,
+  the title and errors. Selecting inside a comment card does not tick it. Leaked tool-call tags
+  (`</answer> </invoke>`) at the end of an agent's text are dropped.
 - **Generated files no longer eat the budget.** Lock files, generated files and compiled
   message catalogs reach the agent as a one-line note instead of their hunks (a PR with two
   250 KB Lingui catalogs had spent the whole $2 limit on them). Prose stays.

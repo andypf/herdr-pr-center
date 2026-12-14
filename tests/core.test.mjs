@@ -155,7 +155,8 @@ test("prompt, schema and claude args", () => {
   assert.equal(core.buildPrompt(c, "Custom {{language}}").split("\n\n")[0], "Custom English");
   const args = core.claudeArgs(c);
   assert.deepEqual(args.slice(0, 2), ["--output-format", "json"]);
-  assert.deepEqual(JSON.parse(args[3]).required, ["approvable", "summary", "overall_comment", "inline_comments"]);
+  assert.deepEqual(JSON.parse(args[3]).required, ["approvable", "summary", "overall_comment"]);
+  assert.deepEqual(core.normalizeReview({ approvable: true, summary: "s", overall_comment: "o" }).inline_comments, [], "no inline comments is a review");
   assert.deepEqual(args.slice(4), ["--tools", "", "--strict-mcp-config", "--safe-mode", "--model", "opus", "--max-budget-usd", "2"]);
 });
 
@@ -250,6 +251,7 @@ test("a failed run says why: Claude's cost and turn limits, its errors, OpenCode
   const claude = (o) => JSON.stringify({ type: "result", is_error: true, ...o });
   assert.deepEqual(core.agentFailure(claude({ subtype: "error_max_budget_usd", total_cost_usd: 2.13, errors: ["Reached maximum budget ($2)"] })), { kind: "budget", cost: 2.13 });
   assert.deepEqual(core.agentFailure(claude({ subtype: "error_max_turns" })), { kind: "turns", cost: null });
+  assert.deepEqual(core.agentFailure(claude({ subtype: "error_max_structured_output_retries", total_cost_usd: 0.28 })), { kind: "format", cost: 0.28 });
   assert.equal(core.agentFailure(claude({ subtype: "error_during_execution", errors: ["overloaded"] })).message, "overloaded");
   const sessionID = "s";
   assert.equal(core.agentFailure(JSON.stringify({ type: "error", sessionID, error: { data: { message: "no key" } } })).message, "OpenCode: no key");
@@ -554,7 +556,12 @@ test("questions answer with comments: parsing, merging, anchoring", () => {
   assert.equal(core.mergeChatComments(review, plain, DIFF).added, 0);
 
   const ask = core.agentArgv(core.DEFAULT_CONFIG, "/j/ask.schema.json", core.CHAT_SCHEMA);
-  assert.deepEqual(JSON.parse(ask[ask.indexOf("--json-schema") + 1]).required, ["answer", "new_comments", "updated_comments"]);
+  assert.deepEqual(JSON.parse(ask[ask.indexOf("--json-schema") + 1]).required, ["answer"], "a question that changes no comment must not fail the schema");
+  assert.deepEqual(core.parseChatOutput(JSON.stringify({ type: "result", structured_output: { answer: "Use a pinned version." } })),
+    { answer: "Use a pinned version.", new_comments: [], updated_comments: [] });
+  assert.equal(core.parseChatOutput(JSON.stringify({ type: "result", structured_output: { answer: "Not as verified fact.</answer> </invoke>" } })).answer,
+    "Not as verified fact.", "leaked tool-call tags go");
+  assert.equal(core.parseChatOutput(JSON.stringify({ type: "result", structured_output: { answer: "Use `</div>` here." } })).answer, "Use `</div>` here.");
   assert.match(core.chatPrompt(core.normalizeConfig({ agent: "opencode" }), { entry: { pr: pr(), review: { inline_comments: [] } }, question: "?" }), /"new_comments"/);
 });
 

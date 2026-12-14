@@ -227,6 +227,7 @@ const en = {
   err_timeout: "The agent ran past its time limit.",
   err_budget: (cost, limit) => `Stopped at the cost limit: ${cost === null ? "" : `$${cost.toFixed(2)} spent, `}$${limit} allowed. Raise the cost limit in the settings or pick a cheaper model.`,
   err_turns: (agent) => `${agent} stopped at its turn limit before it answered.`,
+  err_format: (agent, cost) => `${agent} could not give its answer in the expected form${cost ? ` ($${cost.toFixed(2)} spent)` : ""}. Try again, or word it differently.`,
   err_worker: {
     gh_view: "gh pr view failed",
     gh_diff: "gh pr diff failed (diff too large?)",
@@ -492,6 +493,7 @@ const de = {
   err_timeout: "Der Agent hat das Zeitlimit überschritten.",
   err_budget: (cost, limit) => `Am Kostenlimit gestoppt: ${cost === null ? "" : `$${cost.toFixed(2)} verbraucht, `}$${limit} erlaubt. Das Kostenlimit in den Einstellungen erhöhen oder ein günstigeres Modell wählen.`,
   err_turns: (agent) => `${agent} hat sein Limit an Schritten erreicht, bevor es geantwortet hat.`,
+  err_format: (agent, cost) => `${agent} konnte nicht in der erwarteten Form antworten${cost ? ` ($${cost.toFixed(2)} verbraucht)` : ""}. Nochmal versuchen oder anders formulieren.`,
   err_worker: {
     gh_view: "gh pr view ist fehlgeschlagen",
     gh_diff: "gh pr diff ist fehlgeschlagen (Diff zu groß?)",

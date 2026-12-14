@@ -933,12 +933,13 @@ const COMMENT_SCHEMA = {
 export const REVIEW_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["approvable", "summary", "overall_comment", "inline_comments"],
+  // No inline comments is a valid review: an agent that leaves the empty list out must not fail.
+  required: ["approvable", "summary", "overall_comment"],
   properties: {
     approvable: { type: "boolean", description: "true if the PR can be approved as is" },
     summary: { type: "string", description: "Short summary of the changes and risks" },
     overall_comment: { type: "string", description: "The review comment to post on the PR as a whole" },
-    inline_comments: { type: "array", items: COMMENT_SCHEMA },
+    inline_comments: { type: "array", items: COMMENT_SCHEMA, description: "Leave out or [] for none" },
   },
 };
 
@@ -968,16 +969,18 @@ export const FOLLOWUP_SCHEMA = {
 };
 
 // The answer to a question: the reply, and the comments it adds to or rewords in the review.
+// Only the answer is required: most questions change no comment, and an agent that leaves the
+// empty lists out must not fail the question (Claude Code gives up after 5 attempts).
 export const CHAT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["answer", "new_comments", "updated_comments"],
+  required: ["answer"],
   properties: {
     answer: { type: "string", description: "The reply to the question, in Markdown" },
-    new_comments: { type: "array", items: COMMENT_SCHEMA, description: "Inline comments to add to the review's suggestions; [] for none" },
+    new_comments: { type: "array", items: COMMENT_SCHEMA, description: "Inline comments to add to the review's suggestions; leave out or [] for none" },
     updated_comments: {
       type: "array",
-      description: "Existing suggested comments to reword, by id; [] for none",
+      description: "Existing suggested comments to reword, by id; leave out or [] for none",
       items: {
         type: "object",
         additionalProperties: false,
@@ -1280,6 +1283,7 @@ export function agentFailure(text) {
     const cost = typeof envelope.total_cost_usd === "number" ? envelope.total_cost_usd : null;
     if (envelope.subtype === "error_max_budget_usd") return { kind: "budget", cost };
     if (envelope.subtype === "error_max_turns") return { kind: "turns", cost };
+    if (envelope.subtype === "error_max_structured_output_retries") return { kind: "format", cost };
     const errors = Array.isArray(envelope.errors) ? envelope.errors.filter((e) => typeof e === "string") : [];
     return { kind: "other", cost, message: errors.join("; ") || envelope.result || envelope.subtype || "error" };
   }
@@ -1338,8 +1342,11 @@ The panel shows each comment's id (c0, c1, …); the person refers to comments b
 
 // Claude sometimes double-escapes line breaks inside structured output ("a\\n\\nb"). Text with
 // no real line break but escaped ones gets them back; anything else is left alone.
+// Closing tags of the agent's own tool call that leak into a text ("…</answer> </invoke>").
+const LEAKED_TAGS = /(\s*<\/(?:answer|summary|overall_comment|body|note|parameter|invoke|function_calls)>)+\s*$/;
+
 const unescapeBreaks = (text) => {
-  const s = String(text ?? "").trim();
+  const s = String(text ?? "").trim().replace(LEAKED_TAGS, "");
   return !s.includes("\n") && /\\n/.test(s) ? s.replace(/(\\r)?\\n/g, "\n").replace(/\\t/g, "\t") : s;
 };
 

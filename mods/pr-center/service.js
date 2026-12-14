@@ -636,6 +636,7 @@ class Hub {
     if (!failure) return null;
     if (failure.kind === "budget") return this.t.err_budget(failure.cost, this.config.max_review_cost_usd);
     if (failure.kind === "turns") return this.t.err_turns(agent);
+    if (failure.kind === "format") return this.t.err_format(agent, failure.cost);
     return `${agent}: ${failure.message}`;
   }
 

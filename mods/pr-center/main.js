@@ -33,6 +33,8 @@ const shortPath = (path) => {
   const parts = path.split("/");
   return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
 };
+// Text for an HTML TextView: shown exactly as written, line breaks kept.
+const escapeHtml = (text) => String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
 // A <details> summary is shown as plain text.
 // A running time as m:ss.
 const clock = (ms) => { const sec = Math.floor(Math.max(0, ms) / 1000); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`; };
@@ -494,6 +496,8 @@ export default class PrCenter extends View {
       else if (enter && this.editing && state === this.editing.state) { this.saveEdit(cx); cx.stop_propagation(); }
       return;
     }
+    // Copy what is selected in a review text (the view's own copy needs its keyboard focus).
+    if ((k === "cmd-c" || k === "ctrl-c") && this.selection?.text) { cx.write_to_clipboard(this.selection.text); cx.stop_propagation(); return; }
     if (k === "-" || k === "cmd--") { this.fontBy(-1); cx.stop_propagation(); return; }
     if (k === "=" || k === "+" || k === "shift-=" || k === "cmd-=") { this.fontBy(1); cx.stop_propagation(); return; }
     if (k === "escape" && this.showKeys) { this.showKeys = false; cx.stop_propagation(); cx.notify(); return; }
@@ -986,6 +990,21 @@ export default class PrCenter extends View {
         .accessibility_label(label).on_mouse_down("left", stop).on_click((_e, cx) => { onClick(cx); cx.notify(); }).child(label)));
   }
 
+  // Only TextView text can be selected with the mouse (divs cannot). A selectable view reports
+  // its selection, and ⌘C / Ctrl+C copies it (see onKey).
+  selectable(id, view) {
+    return view.selectable(true).on_selection_change((selection, _cx) => {
+      if (selection) this.selection = { id, text: selection.text };
+      else if (this.selection?.id === id) this.selection = null;
+    });
+  }
+
+  // Plain text (a comment, a question, an error) that can be selected and copied.
+  copyable(id, text, size, color, o = {}) {
+    return div().w_full().text_size(size).text_color(color).when(Boolean(o.bold), (el) => el.font_semibold())
+      .child(this.selectable(id, TextView.html(id, `<span>${escapeHtml(text)}</span>`).w_full()));
+  }
+
   // GitHub's Markdown with its HTML: <details> as foldable blocks (folded as on GitHub, unless
   // `open`), the other known tags as their Markdown (core.richText); raw HTML stays off.
   rich(t, id, text, size = this.s.body) {
@@ -1001,7 +1020,7 @@ export default class PrCenter extends View {
   richBlocks(t, id, blocks, size) {
     return v_flex().w_full().gap(8).children(blocks.map((b, i) => {
       const bid = `${id}-${i}`;
-      if (b.kind === "text") return TextView.markdown(bid, b.text).raw_html(false).w_full().text_size(size);
+      if (b.kind === "text") return this.selectable(bid, TextView.markdown(bid, b.text).raw_html(false).w_full().text_size(size));
       const open = this.openBlocks.get(bid) ?? b.open;
       return v_flex().w_full().rounded(7).border_1().border_color(t.border).bg(alpha(t.foreground, "06"))
         .child(h_flex().id(`${bid}-h`).w_full().px(8).py(6).gap(6).items_center().rounded(7).cursor_pointer().hover((s) => s.bg(t.hover))
@@ -1098,7 +1117,11 @@ export default class PrCenter extends View {
       .border_1().border_color(focused ? t.focus : t.border).when(!on, (el) => el.bg(alpha(t.foreground, "06")))
       .accessibility_label(`${c.id}, ${this.t.severity[c.severity]}, ${c.path}${c.line ? `:${c.line}` : ""}: ${on ? this.t.on : this.t.off}`)
       .when(!editing, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.commentCursor = i; this.hub.toggleComment(entry.key, c.id); cx.notify(); }))
+        .on_click((_e, cx) => {
+          // Selecting text in the card is no tick.
+          if (this.selection?.id === `prc-cbody-${c.id}`) return;
+          this.commentCursor = i; this.hub.toggleComment(entry.key, c.id); cx.notify();
+        }))
       .child(box)
       .child(v_flex().flex_1().min_w(0).gap(5)
         .child(h_flex().gap(6).items_center()
@@ -1110,7 +1133,7 @@ export default class PrCenter extends View {
             .child(`${shortPath(c.path)}${c.line ? `:${c.line}` : ""}`))
           .when(!editing, (el) => el.child(this.textLinks(t, [[`prc-edit-${c.id}`, this.t.edit, (cx) => this.startEdit(entry.key, c.id, c.body, cx)]]))))
         .when(lines.length > 0, (el) => el.child(this.snippet(t, lines)))
-        .child(editing ? this.editBox(t, `prc-edit-${c.id}`) : div().w_full().text_size(this.s.text).text_color(on ? t.foreground : t.muted).child(c.body))
+        .child(editing ? this.editBox(t, `prc-edit-${c.id}`) : this.copyable(`prc-cbody-${c.id}`, c.body, this.s.text, on ? t.foreground : t.muted))
         .when(Boolean(c.suggestion) && c.anchored, (el) => el.child(this.suggestionBlock(t, entry, c)))
         .when(!c.anchored, (el) => el.child(div().text_size(this.s.tiny).text_color(t.dim).child(this.t.folded))));
   }
@@ -1136,9 +1159,9 @@ export default class PrCenter extends View {
           .child(`${shortPath(p.path)}${p.line ? `:${p.line}` : ""}`))
         .when(Boolean(tags), (el) => el.child(div().flex_none().text_size(this.s.tiny).text_color(t.dim).child(tags)))
         .when(Boolean(p.url), (el) => el.child(svg(icon("external")).size(this.s.small).flex_none().text_color(t.dim))))
-      .child(div().w_full().text_size(this.s.small).text_color(t.dim).child(short(p.body, 220)))
+      .child(this.copyable(`prc-prev-body-${p.id}`, short(p.body, 220), this.s.small, t.dim))
       .when(Boolean(reply), (el) => el.child(div().w_full().text_size(this.s.small).text_color(t.dim).child(`↳ @${reply.author}: ${short(reply.body, 160)}`)))
-      .when(Boolean(p.note), (el) => el.child(div().w_full().text_size(this.s.text).text_color(t.foreground).child(p.note)));
+      .when(Boolean(p.note), (el) => el.child(this.copyable(`prc-prev-note-${p.id}`, p.note, this.s.text, t.foreground)));
   }
 
   // Before the first review on a company host: who gets the code, and the choice.
@@ -1229,7 +1252,7 @@ export default class PrCenter extends View {
         .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).child(`${pr.repo}#${pr.number}`))
         .child(this.navPill(t, "prc-open", this.width === null || this.width >= GITHUB_LABEL_FROM ? this.t.github : null,
           "external", this.t.open_github, () => this.hub.openUrl(pr.url), { iconAfter: true })))
-      .child(div().w_full().text_size(this.s.h1).font_semibold().text_color(t.foreground).child(pr.title))
+      .child(this.copyable(`prc-title-${entry.key}`, pr.title, this.s.h1, t.foreground, { bold: true }))
       .child(div().text_size(this.s.small).text_color(t.muted).child(s.meta_by(pr.author, core.ago(Date.now() - p.waited))))
       .when(p.lane !== "done", (el) => el.child(div().text_size(this.s.small).text_color(t.dim).child(s.why(p, entry, false))))
       .child(h_flex().gap(8).flex_wrap().text_size(this.s.small)
@@ -1239,12 +1262,12 @@ export default class PrCenter extends View {
         .child(div().text_color(t.dim).child(s.meta_files(pr.changedFiles))))
       .when(Boolean(doneText), (el) => el.child(div().text_size(this.s.small).text_color(t.success).child(doneText))));
     blocks.push(this.recommendation(t, entry));
-    const alert = (color, text) => div().w_full().p(8).rounded(7).bg(alpha(color, "1a")).text_size(this.s.small).text_color(color).child(text);
-    if (r?.stale) blocks.push(alert(t.attention, s.stale));
-    if (entry.error) blocks.push(alert(t.error, entry.error.message));
+    const alert = (color, text, id) => div().w_full().p(8).rounded(7).bg(alpha(color, "1a")).child(this.copyable(id, text, this.s.small, color));
+    if (r?.stale) blocks.push(alert(t.attention, s.stale, "prc-alert-stale"));
+    if (entry.error) blocks.push(alert(t.error, entry.error.message, "prc-alert-error"));
     if (entry.postError) blocks.push(v_flex().w_full().p(8).gap(3).rounded(7).bg(alpha(t.error, "1a")).border_1().border_color(alpha(t.error, "55"))
       .child(div().text_size(this.s.small).font_semibold().text_color(t.error).child(`${s.post_failed(entry.postError.kind)} · ${core.ago(entry.postError.at)}`))
-      .child(div().text_size(this.s.small).text_color(t.error).child(entry.postError.message)));
+      .child(this.copyable("prc-post-error", entry.postError.message, this.s.small, t.error)));
     if (r?.summary) blocks.push(this.section(t, s.summary, this.rich(t, `prc-sum-${entry.key}`, r.summary)));
     // A follow-up: your earlier comments, each with what became of it.
     if (r?.previous?.length) {
@@ -1294,7 +1317,7 @@ export default class PrCenter extends View {
           .child(div().font_semibold().text_color(mine ? t.accent : m.error ? t.error : t.muted).child(mine ? s.chat_you : m.agent ?? agent))
           .child(div().child(core.ago(m.at)))
           .when(typeof m.cost === "number" && m.cost > 0, (el) => el.child(div().child(`$${m.cost.toFixed(2)}`))))
-        .child(mine || m.error ? div().w_full().text_size(this.s.text).text_color(m.error ? t.error : t.foreground).child(m.text)
+        .child(mine || m.error ? this.copyable(`prc-chat-${entry.key}-${i}-text`, m.text, this.s.text, m.error ? t.error : t.foreground)
           : this.rich(t, `prc-chat-${entry.key}-${i}`, m.text, this.s.text))
         .when(Boolean(m.changes), (el) => el.child(div().text_size(this.s.small).font_semibold().text_color(t.success)
           .child(s.chat_changes(m.changes.added, m.changes.updated))));
