@@ -199,7 +199,7 @@ without your (double) click, unless you post it yourself. Review results stay in
 ## Development
 
 ```sh
-node --test tests/          # state machine, parsing, payloads (core.js has no Herdr imports)
+node --test tests/*.test.mjs # state machine, parsing, payloads (core.js has no Herdr imports)
 sh tests/worker-smoke.sh    # the worker against fake gh and claude
 scripts/link.sh --watch     # live in Herdr
 herdr-app shot shot.png     # screenshot of the window

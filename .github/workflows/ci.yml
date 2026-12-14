@@ -16,7 +16,7 @@ jobs:
           node-version: 22
 
       - name: Unit tests (core logic)
-        run: node --test tests/
+        run: node --test tests/*.test.mjs
 
       - name: Syntax check (all mod modules)
         run: for f in mods/pr-center/*.js; do node --check "$f"; done
