@@ -27,7 +27,7 @@ agent=$5
 shift 5
 
 # Finder-launched apps and herdr-core can miss the login shell's PATH; add the usual folders.
-PATH="$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH"
+PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH
 
 cd "$job" || exit 1

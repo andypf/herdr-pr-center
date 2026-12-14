@@ -43,7 +43,7 @@ command -v claude > /dev/null || echo "warning: claude (Claude Code CLI) is not 
 sync() {
   # Herdr writes its own helper files (jsconfig.json, *.d.ts) into mod folders; leave them be.
   rsync -a --delete --exclude 'jsconfig.json' --exclude '*.d.ts' --exclude '.*' "$src/" "$dest/"
-  chmod +x "$dest/bin/review-worker.sh"
+  chmod +x "$dest"/bin/*.sh
 }
 
 [ -L "$dest" ] && rm "$dest"

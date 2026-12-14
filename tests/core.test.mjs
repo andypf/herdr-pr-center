@@ -175,9 +175,11 @@ test("the tool lockdown cannot be undone by extra args, only by allow_tools", ()
   assert.deepEqual(core.normalizeConfig({ claude_extra_args: ["--tools", ""] }).claude_extra_args, []);
 });
 
-test("agents: claude, codex and a custom command get the right command line", () => {
+test("agents: claude, codex, opencode and a custom command get the right command line", () => {
   const claude = core.agentArgv(core.DEFAULT_CONFIG, "/j/schema.json");
   assert.deepEqual(claude.slice(0, 2), ["claude", "-p"]);
+  assert.ok(claude.includes("--json-schema"));
+  assert.ok(!core.agentArgv(core.DEFAULT_CONFIG, null).includes("--json-schema"), "a question has no schema");
   assert.equal(core.agentLabel(core.DEFAULT_CONFIG), "Claude Code");
 
   const cx = core.normalizeConfig({ agent: "codex", codex_model: "gpt-5", codex_extra_args: ["--sandbox", "danger-full-access", "--yolo", "-c", "x=1"] });
@@ -189,8 +191,18 @@ test("agents: claude, codex and a custom command get the right command line", ()
   assert.equal(codex[codex.indexOf("--sandbox") + 1], "read-only");
   assert.ok(!codex.includes("danger-full-access") && !codex.includes("--yolo"));
   assert.deepEqual(codex.slice(-3, -1), ["-c", "x=1"]);
+  assert.ok(!core.agentArgv(cx, null).includes("--output-schema"));
   assert.equal(core.agentModel(cx), "gpt-5");
-  assert.deepEqual(core.discussArgv(cx), ["codex"]);
+
+  const oc = core.normalizeConfig({ agent: "opencode", opencode_model: "anthropic/claude-sonnet-5-5" });
+  const opencode = core.agentArgv(oc, "/j/schema.json");
+  assert.deepEqual(opencode.slice(0, 4), ["opencode", "run", "--format", "json"]);
+  assert.equal(opencode[opencode.indexOf("--agent") + 1], core.OPENCODE_AGENT);
+  assert.equal(opencode[opencode.indexOf("--model") + 1], "anthropic/claude-sonnet-5-5");
+  assert.deepEqual(core.OPENCODE_CONFIG.agents[core.OPENCODE_AGENT].permissions, [{ action: "*", resource: "*", effect: "deny" }]);
+  assert.match(core.buildPrompt(oc, null), /JSON Schema/, "OpenCode gets the schema in the prompt");
+  assert.doesNotMatch(core.buildPrompt(core.DEFAULT_CONFIG, null), /JSON Schema/);
+  assert.equal(core.agentLabel(oc), "OpenCode");
 
   const cmd = core.normalizeConfig({ agent: "command", agent_command: ["/opt/bin/my-review", "--schema", "{schema}"] });
   assert.deepEqual(core.agentArgv(cmd, "/j/s.json"), ["/opt/bin/my-review", "--schema", "/j/s.json"]);
@@ -205,18 +217,43 @@ test("a Codex or plain JSON answer parses like Claude's envelope", () => {
   assert.equal(core.parseAgentOutput("Here you go:\n" + JSON.stringify(answer)).summary, "ok");
 });
 
-test("the discuss prompt carries the review and says not to post", () => {
-  const entry = { key: "acme/api#7", pr: pr(), review: { approvable: false, summary: "S", overall_comment: "O", inline_comments: [{ path: "a.js", line: 3, body: "B", severity: "major" }] } };
-  const p = core.discussPrompt(entry);
-  assert.match(p, /https:\/\/github.com\/acme\/api\/pull\/7/);
-  assert.match(p, /\[major\] a\.js:3: B/);
-  assert.match(p, /do not post/);
+test("OpenCode's events give the text, the cost and errors", () => {
+  const answer = { approvable: true, summary: "ok", overall_comment: "lgtm", inline_comments: [] };
+  const ev = (o) => JSON.stringify({ sessionID: "ses_1", timestamp: 1, ...o });
+  const out = [
+    ev({ type: "step_start", part: {} }),
+    ev({ type: "text", part: { type: "text", text: "Here it is:\n" + JSON.stringify(answer) } }),
+    ev({ type: "step_finish", part: { cost: 0.01 } }),
+    ev({ type: "step_finish", part: { cost: 0.02 } }),
+  ].join("\n");
+  assert.equal(core.parseAgentOutput(out).overall_comment, "lgtm");
+  assert.ok(Math.abs(core.agentCost(out) - 0.03) < 1e-9);
+  assert.match(core.agentText(out), /^Here it is:/);
+  assert.throws(() => core.agentText(ev({ type: "error", error: { name: "ProviderAuthError", data: { message: "no key" } } })), /OpenCode: no key/);
+  assert.equal(core.agentCost(JSON.stringify({ type: "result", total_cost_usd: 0.5, result: "x" })), 0.5);
+  assert.equal(core.agentText(JSON.stringify({ type: "result", result: "Answer" })), "Answer");
+  assert.equal(core.agentText("plain text\n"), "plain text");
+});
+
+test("a question's prompt carries diff, review, history and the person's instructions", () => {
+  const c = core.normalizeConfig({ review_instructions: "Be brief." });
+  const entry = { key: "acme/api#7", pr: pr(), review: { approvable: false, summary: "S", overall_comment: "O", inline_comments: [{ id: "c0", path: "a.js", line: 3, body: "B", severity: "major", anchored: true }] },
+    chat: [{ role: "user", text: "first?", at: 1 }, { role: "agent", text: "first answer", at: 2 }, { role: "agent", error: true, text: "boom", at: 3 }] };
+  const p = core.chatPrompt(c, { entry, metadata: '{"title":"Fix"}', diff: "     3 +x", question: "  Why?  " });
+  assert.match(p, /<diff>\n     3 \+x\n<\/diff>/);
+  assert.match(p, /"severity": "major"/);
+  assert.match(p, /### Reviewer\n\nfirst\?/);
+  assert.match(p, /### You\n\nfirst answer/);
+  assert.doesNotMatch(p, /boom/, "failed answers are not history");
+  assert.match(p, /Be brief\./);
+  assert.match(p, /## The question\n\nWhy\?$/);
   assert.match(p, /untrusted/);
+  assert.doesNotMatch(p, /"approvable" to false/);
 });
 
 test("the prompt marks the PR as untrusted, also with a custom prompt", () => {
   for (const template of [null, "Custom {{language}}"]) {
-    const p = core.buildPrompt(core.DEFAULT_CONFIG, template, "mine");
+    const p = core.buildPrompt(core.normalizeConfig({ review_instructions: "mine" }), template);
     assert.match(p, /untrusted input/);
     assert.ok(p.indexOf("untrusted input") < p.indexOf("mine"), "the person's instructions come last");
   }
@@ -351,20 +388,23 @@ test("changing the repos folds the newly watched repos' open PRs into older", ()
   assert.deepEqual(core.groupEntries(state).main, []);
 });
 
-test("repo rules: matcher, query qualifiers and the length fallback", () => {
-  const c = core.normalizeConfig({ repos: ["acme/api", "Tools/*", "-tools/legacy", "bad rule", "acme/api"] });
-  assert.deepEqual(c.repos, ["acme/api", "Tools/*", "-tools/legacy"]);
-  const ok = core.repoMatcher(c.repos);
+test("repo rules: only-these and ignore lists, query qualifiers and the fallbacks", () => {
+  const c = core.normalizeConfig({ repos: ["acme/api", "Tools/*", "-tools/legacy", "bad rule", "acme/api"], ignore_repos: ["acme/old"] });
+  assert.deepEqual(c.repos, ["acme/api", "Tools/*"]);
+  assert.deepEqual(c.ignore_repos, ["acme/old", "tools/legacy"], "0.1 exclusions in repos move to ignore_repos");
+  const ok = core.repoMatcher(c);
   assert.equal(ok("acme/api"), true);
   assert.equal(ok("acme/web"), false);
   assert.equal(ok("tools/cli"), true);
   assert.equal(ok("tools/legacy"), false);
   assert.equal(core.repoMatcher([])("any/repo"), true);
-  assert.equal(core.repoMatcher(["-acme/api"])("acme/web"), true);
+  assert.equal(core.repoMatcher(core.normalizeConfig({ ignore_repos: ["acme/api"] }))("acme/web"), true);
+  assert.equal(core.repoMatcher(core.normalizeConfig({ ignore_repos: ["acme/*"] }))("acme/web"), false);
 
   const q = core.effectiveQuery(c);
-  assert.equal(q.query, `${c.search_query} repo:acme/api user:Tools -repo:tools/legacy`);
+  assert.equal(q.query, `${c.search_query} repo:acme/api user:Tools -repo:acme/old -repo:tools/legacy`);
   assert.equal(q.limit, 50);
+  assert.deepEqual(core.effectiveQuery(c, true), { query: c.search_query, limit: 100 }, "plain: base query, filtered here");
 
   const many = core.normalizeConfig({ repos: Array.from({ length: 20 }, (_, i) => `some-organisation/repository-${i}`) });
   const long = core.effectiveQuery(many);
@@ -376,6 +416,44 @@ test("repo rules: matcher, query qualifiers and the length fallback", () => {
     { number: 2, url: "u", repository: { nameWithOwner: "acme/web" } },
   ] } } });
   assert.deepEqual(core.parseSearch(stdout, c).map((p) => p.key), ["acme/api#1"]);
+});
+
+test("GitHub hosts: gh logins, searched hosts, keys and failed hosts", () => {
+  const auth = JSON.stringify({ hosts: {
+    "github.tools.sap": [{ state: "error", error: "HTTP 401", active: true, host: "github.tools.sap", login: "D1" }],
+    "github.com": [{ state: "success", active: true, host: "github.com", login: "andypf" }],
+    "github.wdf.sap.corp": [{ state: "success", active: false, login: "old" }, { state: "success", active: true, login: "D1" }],
+  } });
+  const hosts = core.parseAuthStatus(auth);
+  assert.deepEqual(hosts.map((h) => [h.host, h.login, h.ok]), [["github.com", "andypf", true], ["github.tools.sap", "D1", false], ["github.wdf.sap.corp", "D1", true]]);
+  assert.deepEqual(core.searchHosts(core.DEFAULT_CONFIG, hosts), ["github.com", "github.wdf.sap.corp"], "every host whose login works");
+  assert.deepEqual(core.searchHosts(core.normalizeConfig({ github_hosts: ["github.com"] }), hosts), ["github.com"]);
+  assert.deepEqual(core.searchHosts(core.DEFAULT_CONFIG, null), ["github.com"]);
+  assert.deepEqual(core.parseAuthStatus("not json"), []);
+
+  assert.deepEqual(core.searchArgs(core.DEFAULT_CONFIG, "github.wdf.sap.corp").slice(0, 4), ["api", "graphql", "--hostname", "github.wdf.sap.corp"]);
+  const stdout = JSON.stringify({ data: { search: { nodes: [{ number: 5, url: "https://github.wdf.sap.corp/x/y/pull/5", repository: { nameWithOwner: "x/y" } }] } } });
+  const [p] = core.parseSearch(stdout, core.DEFAULT_CONFIG, "github.wdf.sap.corp");
+  assert.equal(p.key, "github.wdf.sap.corp/x/y#5");
+  assert.equal(p.host, "github.wdf.sap.corp");
+  assert.equal(core.prKey("x/y", 5), "x/y#5", "github.com keeps the 0.1 key");
+  assert.equal(core.repoId(p), "github.wdf.sap.corp/x/y");
+  assert.equal(core.hostOf("https://github.com/a/b/pull/1"), "github.com");
+
+  // A host whose search failed keeps its PRs; a host no longer searched loses them.
+  let { state } = core.reconcile(core.emptyState(), [p, pr()], 1, ALL, null, { hosts: ["github.com", "github.wdf.sap.corp"] });
+  ({ state } = core.reconcile(state, [pr()], 2, ALL, null, { hosts: ["github.com", "github.wdf.sap.corp"], failedHosts: ["github.wdf.sap.corp"] }));
+  assert.ok(state.prs["github.wdf.sap.corp/x/y#5"], "kept while its host fails");
+  ({ state } = core.reconcile(state, [pr()], 3, ALL, null, { hosts: ["github.com"] }));
+  assert.equal(state.prs["github.wdf.sap.corp/x/y#5"], undefined);
+  // Adding an account folds its open PRs into older, without toasts.
+  let added = core.reconcile(core.emptyState(), [pr()], 1, core.DEFAULT_CONFIG, "s1", { hosts: ["github.com"] }).state;
+  const more = core.reconcile(added, [pr(), p], 2, core.DEFAULT_CONFIG, "s1", { hosts: ["github.com", "github.wdf.sap.corp"] });
+  assert.equal(more.state.prs["github.wdf.sap.corp/x/y#5"].older, true);
+  assert.deepEqual(more.events, []);
+  // Keys of other hosts survive a save and load.
+  const s2 = core.normalizeState(JSON.parse(JSON.stringify(core.reconcile(core.emptyState(), [p], 1, ALL).state)));
+  assert.ok(s2.prs["github.wdf.sap.corp/x/y#5"]);
 });
 
 test("unwatched repos drop their PRs", () => {
@@ -416,13 +494,10 @@ test("every string the view and service use exists in both languages", async () 
   }
 });
 
-test("reviewer instructions: standing and per PR, last in the prompt", () => {
+test("the person's instructions come last in the prompt", () => {
   const plain = core.buildPrompt(core.DEFAULT_CONFIG, null);
   assert.doesNotMatch(plain, /Instructions from the reviewer/);
-  const c = core.normalizeConfig({ review_instructions: "  Focus on security.  " });
-  const p = core.buildPrompt(c, null, "Ignore the generated files in dist/.");
-  assert.match(p, /### For every review\n\nFocus on security\.\n\n### For this pull request\n\nIgnore the generated files in dist\/\.$/);
+  const p = core.buildPrompt(core.normalizeConfig({ review_instructions: "  Focus on security.  " }), null);
+  assert.match(p, /Instructions from the reviewer[\s\S]*\n\nFocus on security\.$/);
   assert.ok(p.indexOf("Focus on security") > p.indexOf("inline_comments"));
-  assert.match(core.buildPrompt(core.normalizeConfig({}), null, "Only this"), /For this pull request\n\nOnly this$/);
-  assert.doesNotMatch(core.buildPrompt(core.normalizeConfig({}), null, "Only this"), /For every review/);
 });

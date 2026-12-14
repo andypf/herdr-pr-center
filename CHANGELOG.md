@@ -4,26 +4,40 @@
 
 ### New
 
-- **Choose the review agent.** `agent`: Claude Code (default), Codex (`codex exec` with an
-  output schema in its read-only sandbox), or any command that reads the prompt on stdin and
-  prints the JSON answer (`agent_command`).
-- **Discuss a review.** "Discuss with Claude Code" (key `d`) opens the agent in a new Herdr tab,
-  in the review's folder, with the review as its first message.
-- **Settings in the panel.** Agent, cost limit, repositories to watch, poll interval, parallel
-  auto reviews, drafts, nits, severity prefix, notifications and Dock badge; problems in
-  config.json show in the status line and on the settings page.
-- **Cost limit.** `max_review_cost_usd` (2 by default) caps every Claude review.
+- **Ask about a review, in the panel.** Below the suggested comments, a question field sends
+  your question to the agent, which answers from the diff and its review (no tools, posts
+  nothing). The conversation stays with the review.
+- **Claude Code, Codex or OpenCode.** The settings page offers the agents that are installed
+  (Herdr's own check) and greys out the rest. OpenCode runs as an agent with every permission
+  denied; Codex in its read-only sandbox. Any other command works via `agent_command`.
+- **Every GitHub account.** The panel searches every host `gh` is logged into (github.com and
+  GitHub Enterprise), each one on or off in the settings. A host whose login fails is marked
+  with the command that fixes it, and does not hold up the others.
+- **Only these / Ignore.** Two repository lists in the settings (`repos`, `ignore_repos`).
+- **Repo pills** above the list narrow it to one repository.
+- **Fewer settings.** The settings page has the agent, model, your instructions for the agent,
+  GitHub accounts, the two repository lists, language and auto review; everything else is in
+  config.json, whose problems show in the status line.
+- **Cost limit.** `max_review_cost_usd` (2 by default) caps every Claude run.
 
 ### Fixed
 
-- state.json loads again: reviews, done PRs, per-PR instructions and running reviews were lost
-  on every restart and hot reload.
+- state.json loads again: reviews, done PRs and running reviews were lost on every restart and
+  hot reload.
+- Single keys no longer start reviews or post: `v`, `a` and `c` are gone (buttons only), and
+  expanding the panel, also from a toast, no longer takes the keyboard.
 - The reviewer's lockdown can no longer be undone by `claude_extra_args`: no tools, no MCP
   servers, none of your hooks or CLAUDE.md, unless `allow_tools` is set.
 - PR content is marked as untrusted input in the prompt, also after a custom prompt.
-- The worker runs in a herdr-core terminal (`hc run`) and is stopped with `hc kill`.
+- The workers run in a herdr-core terminal (`hc run`) and are stopped with `hc kill`.
 - Job folders nothing refers to are cleaned up.
 - One timer per panel copy instead of two; "updated … ago" no longer stands still.
+
+### Changed
+
+- The per-PR instructions field is gone: your instructions for the agent live in the
+  settings, and the question field covers the rest.
+- `"-owner/repo"` rules in `repos` move to `ignore_repos`.
 
 ## 0.1.0
 

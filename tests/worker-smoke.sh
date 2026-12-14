@@ -46,4 +46,13 @@ rm -f "$tmp/job/code"
 sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job" "u" "$tmp/bin/gh" 100 "no-such-agent" || true
 [ "$(cat "$tmp/job/code")" = "12" ] || fail "missing agent should exit 12"
 
+# The question worker feeds <name>.prompt to the agent and writes <name>.code last.
+printf 'Why?' > "$tmp/job/ask-0-1.prompt"
+sh "$root/mods/pr-center/bin/ask-worker.sh" "$tmp/job" ask-0-1 "$tmp/bin/claude" -p --output-format json || fail "ask worker"
+[ "$(cat "$tmp/job/ask-0-1.code")" = "0" ] || fail "ask exit code"
+grep -q '"approvable":true' "$tmp/job/ask-0-1.out" || fail "ask-0-1.out"
+grep -q '^Why?$' "$tmp/prompt-seen.txt" || fail "question in prompt"
+sh "$root/mods/pr-center/bin/ask-worker.sh" "$tmp/job" ask-1-2 "no-such-agent" || true
+[ "$(cat "$tmp/job/ask-1-2.code")" = "12" ] || fail "missing agent should exit 12 (ask)"
+
 echo "worker smoke test passed"

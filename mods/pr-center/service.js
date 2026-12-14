@@ -1,7 +1,7 @@
 // The PR Center's engine: config and state files, the GitHub poller, review jobs and
 // posting reviews. One Hub per source version is shared by every copy of the view; one copy at a
 // time leads (polls and watches jobs), the others only draw.
-import { exec, hc, readTextFile, writeTextFile, appHome, home, notify, setBadge, run, window as appWindow } from "herdr";
+import { exec, hc, knownAgents, readTextFile, writeTextFile, appHome, home, notify, setBadge, window as appWindow } from "herdr";
 import * as fs from "fs/promises";
 import * as core from "./core.js";
 import { strings } from "./strings.js";
@@ -13,6 +13,7 @@ const SESSION = Symbol.for("herdr.pr-center.session");
 const LEASE_MS = 5000;
 const JOB_CHECK_MS = 3000;
 const ORPHAN_GRACE_MS = 15000;
+const DETECT_MS = 10 * 60000; // how often installed agents and gh logins are checked again
 
 export function hub() {
   let h = globalThis[HUB];
@@ -33,6 +34,7 @@ class Hub {
       prompt: `${this.base}/prompt.md`,
       jobs: `${this.base}/jobs`,
       worker: `${appHome()}/mods/${core.MOD}/bin/review-worker.sh`,
+      asker: `${appHome()}/mods/${core.MOD}/bin/ask-worker.sh`,
     };
     this.config = core.normalizeConfig(null);
     this.state = core.emptyState();
@@ -52,6 +54,10 @@ class Hub {
     this.configError = null;
     this.configWarnings = [];
     this.saving = Promise.resolve();
+    this.agents = null; // { claude: true, codex: false, opencode: true } once checked
+    this.hosts = null; // [{ host, login, ok, error }] from gh auth status
+    this.hostErrors = {}; // host -> message of its last failed search
+    this.detectedAt = 0;
   }
 
   get t() { return strings(this.config.ui_language); }
@@ -77,6 +83,38 @@ class Hub {
       this.cleanupJobs();
     })();
     return this.loaded;
+  }
+
+  // Which agents are installed (Herdr's own check, in the shell agents start in) and which
+  // GitHub hosts gh is logged into. Cheap enough to repeat every few minutes and when the
+  // settings page opens.
+  async detect(force = false) {
+    if (!force && Date.now() - this.detectedAt < DETECT_MS) return;
+    this.detectedAt = Date.now();
+    const [agents, hosts] = await Promise.all([this.detectAgents(), this.detectHosts()]);
+    this.agents = agents;
+    if (hosts) this.hosts = hosts;
+    this.changed();
+  }
+
+  async detectAgents() {
+    const out = {};
+    const known = await knownAgents().catch(() => null);
+    for (const a of core.PANEL_AGENTS) {
+      const command = this.config[a.command];
+      const hit = known?.find((k) => k.key === a.id || k.run?.[0] === command);
+      if (hit) { out[a.id] = Boolean(hit.installed); continue; }
+      const r = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" command -v "$1"', "sh", command]).catch(() => null);
+      out[a.id] = r?.code === 0;
+    }
+    return out;
+  }
+
+  async detectHosts() {
+    // Exits 1 when any login is broken, but still prints every host.
+    const r = await exec(this.config.gh_command, ["auth", "status", "--json", "hosts"]).catch(() => null);
+    const hosts = core.parseAuthStatus(r?.stdout ?? "");
+    return hosts.length ? hosts : null;
   }
 
   // Removes job folders and payload files nothing refers to any more. Recent ones are left
@@ -197,8 +235,9 @@ class Hub {
     if (!this.polling && now >= this.nextPollAt) cx.spawn(async () => this.poll());
     if (now >= this.nextJobCheckAt) {
       this.nextJobCheckAt = now + JOB_CHECK_MS;
-      if (Object.values(this.state.prs).some((e) => e.status === STATUS.REVIEWING)) cx.spawn(async () => this.checkJobs());
+      if (Object.values(this.state.prs).some((e) => e.status === STATUS.REVIEWING || e.asking)) cx.spawn(async () => this.checkJobs());
     }
+    if (now - this.detectedAt >= DETECT_MS) cx.spawn(async () => this.detect());
   }
 
   // ---- Polling ----
@@ -210,14 +249,18 @@ class Hub {
     try {
       await this.load();
       await this.reloadConfig();
-      const r = await exec(this.config.gh_command, core.searchArgs(this.config), { timeout: 60000 });
-      if (r.code !== 0) throw new Error(lastLine(r.stderr) || `gh exited with ${r.code}`);
-      const prs = core.parseSearch(r.stdout, this.config);
+      if (!this.hosts) await this.detect(true);
+      const hosts = core.searchHosts(this.config, this.hosts);
+      const results = await Promise.all(hosts.map((host) => this.searchHost(host)));
+      const failedHosts = hosts.filter((_h, i) => results[i].error);
+      this.hostErrors = Object.fromEntries(hosts.map((h, i) => [h, results[i].error]).filter(([, e]) => e));
+      if (failedHosts.length === hosts.length) throw new Error(results.map((r, i) => `${hosts[i]}: ${r.error}`).join("; "));
+      const prs = results.flatMap((r) => r.prs ?? []);
       const session = await this.session();
       // Without the baseline, the very first poll would toast every open PR.
       const quiet = this.state.lastPollAt === null && !this.config.only_new_since_start;
       const before = new Set(Object.keys(this.state.prs));
-      const { state, events } = core.reconcile(this.state, prs, Date.now(), this.config, session);
+      const { state, events } = core.reconcile(this.state, prs, Date.now(), this.config, session, { hosts, failedHosts });
       for (const key of before) if (!state.prs[key]) this.dropJob(this.state.prs[key]);
       this.setState(state);
       if (!quiet) this.announce(events);
@@ -234,6 +277,30 @@ class Hub {
   }
 
   refresh() { this.nextPollAt = 0; this.changed(); }
+
+  // One host's review requests. A host that does not know an owner from the repo rules
+  // rejects the whole search, so a failed qualified search is tried again plain and filtered
+  // here.
+  async searchHost(host) {
+    const once = async (plain) => {
+      const r = await exec(this.config.gh_command, core.searchArgs(this.config, host, plain), { timeout: 60000 });
+      if (r.code !== 0) {
+        let message = lastLine(r.stderr) || `gh exited with ${r.code}`;
+        try { message = JSON.parse(r.stdout).errors?.map((e) => e.message).join("; ") || message; } catch { /* not JSON */ }
+        throw new Error(message);
+      }
+      return core.parseSearch(r.stdout, this.config, host);
+    };
+    try {
+      return { prs: await once(false) };
+    } catch (e) {
+      const qualified = core.effectiveQuery(this.config).query !== core.effectiveQuery(this.config, true).query;
+      if (qualified) {
+        try { return { prs: await once(true) }; } catch (e2) { return { error: String(e2.message ?? e2) }; }
+      }
+      return { error: String(e.message ?? e) };
+    }
+  }
 
   // Names the running Herdr app, so "since start" survives the panel reloading but not a restart.
   // The app is the parent of what exec starts; its pid and start time identify it. The result is
@@ -293,12 +360,12 @@ class Hub {
       const dir = `${this.paths.jobs}/${core.safeKey(key)}-${Date.now()}`;
       await fs.mkdir(dir, { recursive: true });
       const template = await this.promptTemplate();
-      const prInstructions = String(entry.instructions ?? "").trim();
       const c = this.config;
       const schema = `${dir}/schema.json`;
       const argv = core.agentArgv(c, schema);
       await writeTextFile(schema, JSON.stringify(core.REVIEW_SCHEMA, null, 2), null);
-      await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(c, template, prInstructions), null);
+      await this.agentFiles(dir);
+      await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(c, template), null);
       const worker = [this.paths.worker, dir, entry.pr.url, c.gh_command, String(Math.round(c.max_diff_kb * 1024)), ...argv];
       const terminal = await this.launch(dir, worker);
       const current = this.state.prs[key] ?? entry;
@@ -309,7 +376,7 @@ class Hub {
         job: {
           dir, terminal, startedAt: Date.now(), oid: current.pr.headRefOid, prevStatus: current.status,
           agent: core.agentLabel(c), model: core.agentModel(c),
-          instructions: { standing: Boolean(c.review_instructions.trim()), pr: prInstructions },
+          instructions: { standing: Boolean(c.review_instructions.trim()) },
         },
       });
     } catch (e) {
@@ -336,6 +403,12 @@ class Hub {
     return null;
   }
 
+  // OpenCode reads its tool-less reviewer agent from opencode.json in the run's folder.
+  async agentFiles(dir) {
+    if (this.config.agent !== "opencode") return;
+    await writeTextFile(`${dir}/opencode.json`, JSON.stringify(core.OPENCODE_CONFIG, null, 2), null).catch(() => {});
+  }
+
   async promptTemplate() {
     const file = this.config.review_prompt_file;
     const path = !file ? this.paths.prompt : file.startsWith("/") ? file : file.startsWith("~/") ? home() + file.slice(1) : `${this.base}/${file}`;
@@ -344,6 +417,10 @@ class Hub {
 
   async checkJobs() {
     for (const entry of Object.values(this.state.prs)) {
+      if (entry.asking) {
+        try { await this.checkAsk(entry); }
+        catch (e) { this.answer(entry.key, { error: String(e.message ?? e) }); }
+      }
       if (entry.status !== STATUS.REVIEWING || !entry.job) continue;
       try { await this.checkJob(entry); }
       catch (e) { this.failJob(entry.key, String(e.message ?? e)); }
@@ -399,7 +476,7 @@ class Hub {
       at: Date.now(),
       dir,
       stale,
-      cost: typeof envelope?.total_cost_usd === "number" ? envelope.total_cost_usd : null,
+      cost: core.agentCost(text),
       agent: entry.job.agent ?? null,
       // Claude Code reports the models it used; the first is the one that answered.
       model: Object.keys(envelope?.modelUsage ?? {})[0] ?? entry.job.model ?? null,
@@ -408,7 +485,8 @@ class Hub {
     };
     const next = stale ? STATUS.NEW_OR_UPDATED : review.approvable ? STATUS.READY_APPROVABLE : STATUS.READY_CHANGES_NEEDED;
     const old = current.review?.dir;
-    this.patchEntry(entry.key, { status: next, review: result, job: null, error: null });
+    // Questions belong to the review they asked about.
+    this.patchEntry(entry.key, { status: next, review: result, job: null, error: null, chat: [], asking: null });
     if (old && old !== dir) this.removeDir(old);
     if (this.config.notifications) {
       notify({ title: this.t.toast_review_done(review.approvable), body: `${entry.key}: ${current.pr.title}`, level: review.approvable ? "success" : "warning", action: { name: `${core.MOD}.expand` } });
@@ -429,12 +507,13 @@ class Hub {
   async killJob(job) {
     if (!job) return;
     if (job.terminal) await hc(["kill", job.terminal]).catch(() => {});
-    const pid = (await readMaybe(`${job.dir}/pid`))?.trim();
+    const pid = (await readMaybe(`${job.dir}/${job.pidFile ?? "pid"}`))?.trim();
     if (pid) await exec("sh", ["-c", 'pkill -TERM -P "$1" 2>/dev/null; kill -TERM "$1" 2>/dev/null; true', "kill", pid]).catch(() => {});
   }
 
   dropJob(entry) {
     if (!entry) return;
+    if (entry.asking) this.killJob(entry.asking);
     if (entry.job?.dir) this.killJob(entry.job).then(() => this.removeDir(entry.job.dir));
     if (entry.review?.dir) this.removeDir(entry.review.dir);
     delete this.bodies[entry.key];
@@ -443,13 +522,6 @@ class Hub {
   removeDir(dir) {
     if (!dir || !dir.startsWith(`${this.paths.jobs}/`)) return;
     exec("rm", ["-rf", dir]).catch(() => {});
-  }
-
-  // Instructions for the next review of one PR; kept until changed, also across restarts.
-  setInstructions(key, text) {
-    const value = String(text ?? "");
-    if ((this.state.prs[key]?.instructions ?? "") === value) return;
-    this.patchEntry(key, { instructions: value });
   }
 
   toggleComment(key, id) {
@@ -525,7 +597,8 @@ class Hub {
     const file = `${this.paths.jobs}/payload-${core.safeKey(entry.key)}-${Date.now()}.json`;
     await writeTextFile(file, JSON.stringify(payload), null);
     try {
-      return await exec(this.config.gh_command, ["api", "-X", "POST", `repos/${entry.pr.repo}/pulls/${entry.pr.number}/reviews`, "--input", file]);
+      const host = entry.pr.host ?? core.hostOf(entry.pr.url);
+      return await exec(this.config.gh_command, ["api", "--hostname", host, "-X", "POST", `repos/${entry.pr.repo}/pulls/${entry.pr.number}/reviews`, "--input", file]);
     } finally {
       fs.unlink(file).catch(() => {});
     }
@@ -541,13 +614,63 @@ class Hub {
     }
   }
 
-  // Opens an interactive agent in a new Herdr tab, in the review's folder (diff, metadata), with
-  // the review as its first message.
-  discuss(key) {
+  // ---- Questions about a review ----
+
+  // Asks the agent about the finished review, in the background like a review. The answer
+  // lands in entry.chat.
+  async ask(key, question) {
     const entry = this.state.prs[key];
+    const text = String(question ?? "").trim();
     const dir = entry?.review?.dir;
-    if (!dir) return;
-    run("tab.new", { name: `review ${core.repoName(entry.pr.repo)}#${entry.pr.number}`, folder: dir, argv: core.discussArgv(this.config), task: core.discussPrompt(entry) });
+    if (!entry || !text || !dir || entry.asking) return;
+    const n = (entry.chat ?? []).length;
+    const name = `ask-${n}-${Date.now()}`;
+    this.patchEntry(key, (e) => ({ chat: [...(e.chat ?? []), { role: "user", text, at: Date.now() }] }));
+    try {
+      const c = this.config;
+      const [metadata, annotated] = await Promise.all([readMaybe(`${dir}/pr.json`), readMaybe(`${dir}/diff.annotated`)]);
+      const max = Math.round(c.max_diff_kb * 1024);
+      const diff = annotated && annotated.length > max ? `${annotated.slice(0, max)}\n[truncated]` : annotated;
+      await writeTextFile(`${dir}/${name}.prompt`, core.chatPrompt(c, { entry: this.state.prs[key], metadata, diff, question: text }), null);
+      await this.agentFiles(dir);
+      const terminal = await this.launch(dir, [this.paths.asker, dir, name, ...core.agentArgv(c, null)]);
+      this.patchEntry(key, { asking: { dir: `${dir}`, name, terminal, startedAt: Date.now(), agent: core.agentLabel(c) } });
+    } catch (e) {
+      this.answer(key, { error: String(e.message ?? e) });
+    }
+  }
+
+  async checkAsk(entry) {
+    const { dir, name, startedAt } = entry.asking;
+    const code = await readMaybe(`${dir}/${name}.code`);
+    if (code === null || code.trim() === "") {
+      const age = Date.now() - startedAt;
+      if (age > this.config.review_timeout_minutes * 60000) {
+        await this.killJob({ ...entry.asking, dir, pidFile: `${name}.pid` });
+        this.answer(entry.key, { error: this.t.err_timeout });
+      } else if (age > ORPHAN_GRACE_MS) {
+        const pid = (await readMaybe(`${dir}/${name}.pid`))?.trim();
+        const alive = pid && (await exec("kill", ["-0", pid]).catch(() => ({ code: 1 }))).code === 0;
+        if (!alive && !(await readMaybe(`${dir}/${name}.code`))) this.answer(entry.key, { error: "the agent stopped unexpectedly" });
+      }
+      return;
+    }
+    const out = await readMaybe(`${dir}/${name}.out`);
+    if (Number(code.trim()) !== 0) {
+      const err = lastLine(await readMaybe(`${dir}/${name}.err`)) || lastLine(out);
+      return this.answer(entry.key, { error: `${entry.asking.agent} exited with ${code.trim()}${err ? `: ${err}` : ""}` });
+    }
+    let text;
+    try { text = core.agentText(out ?? ""); } catch (e) { return this.answer(entry.key, { error: String(e.message ?? e) }); }
+    this.answer(entry.key, { text: text || "…", cost: core.agentCost(out ?? "") });
+  }
+
+  answer(key, { text = null, error = null, cost = null }) {
+    const entry = this.state.prs[key];
+    if (!entry) return;
+    const agent = entry.asking?.agent ?? core.agentLabel(this.config);
+    const message = error ? { role: "agent", agent, error: true, text: error, at: Date.now() } : { role: "agent", agent, text, cost, at: Date.now() };
+    this.patchEntry(key, (e) => ({ asking: null, chat: [...(e.chat ?? []), message] }));
   }
 
   openUrl(url) {
