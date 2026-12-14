@@ -1,7 +1,7 @@
 // Pure logic for the PR Center: config, the per-PR state machine, GitHub search parsing,
 // Claude output parsing and review payloads. No Herdr imports, so `node --test` can run it.
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 export const MOD = "pr-center";
 
 export const STATUS = Object.freeze({

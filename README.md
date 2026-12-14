@@ -1,8 +1,9 @@
 # PR Center for Herdr
 
 A right-hand sidebar for the [Herdr](https://herdr.dev) desktop app that watches the pull requests
-waiting for **your** review, has **Claude Code** review them in the background, and lets you
-approve or post the suggested review comments with a click, without leaving your terminals.
+waiting for **your** review, has **Claude Code** (or Codex, or a command of your own) review them
+in the background, and lets you approve or post the suggested review comments with a click,
+without leaving your terminals.
 
 ![PR Center](preview.png)
 
@@ -31,14 +32,15 @@ state:
 | State | Badge | Buttons |
 |---|---|---|
 | `NEW_OR_UPDATED` | `[NEW]` / `[UPDATE]` (new commits since your review or since Herdr started) | **Review now** |
-| `REVIEWING` | `[REVIEWING...]` | (Claude is running in the background) |
+| `REVIEWING` | `[REVIEWING...]` | (the agent is running in the background) |
 | `READY_APPROVABLE` | `[APPROVABLE]` | **Review done: approvable → Approve now**, **Only comment instead** |
 | `READY_CHANGES_NEEDED` | `[COMMENTS]` | **Review done: Add comments**, **Approve anyway** |
 | `DONE` | `[DONE]` | **Review again** |
+| reviewed | | **Discuss with Claude Code** (or Codex): opens the agent in a new Herdr tab with the review |
 | always | | **Open on GitHub**, **Back to overview** |
 
 Anything that posts to GitHub asks for a second click. Everything is English by default: the
-UI, Claude's summary and the comments it suggests. Set `"ui_language": "de"` for a German UI and
+UI, the review summary and the comments it suggests. Set `"ui_language": "de"` for a German UI and
 `"review_language"` for reviews in another language. Text sizes follow Herdr's UI font size
 (Settings > Look).
 
@@ -47,7 +49,9 @@ UI, Claude's summary and the comments it suggests. Set `"ui_language": "de"` for
 - **Herdr desktop app** 0.1.21 or newer (macOS or Linux), with herdr-core (`hc`).
 - **GitHub CLI** [`gh`](https://cli.github.com), logged in: `gh auth login`.
 - **Claude Code CLI** [`claude`](https://claude.com/claude-code), logged in. Reviews run
-  `claude -p` non-interactively and cost API usage (a small PR is a few cents).
+  `claude -p` non-interactively and cost API usage (a small PR is a few cents; each review is
+  capped at $2 by default). Or, with `"agent": "codex"`, the
+  [Codex CLI](https://developers.openai.com/codex) (`codex exec`), logged in.
 
 No Node, Python or build step: the panel is a Herdr mod (JavaScript run by Herdr itself) and the
 review worker is POSIX `sh` + `awk`.
@@ -65,7 +69,8 @@ cp -R herdr-pr-center/mods/pr-center ~/.config/herdr-app/mods/
 ```
 
 Herdr docks the panel on the right of the shown layout the first time it sees the folder.
-Then add the shortcut from [`keys.json`](keys.json) to your own `~/.config/herdr-app/keys.json`.
+Then add the shortcut from [`keys.json`](keys.json) to your own `~/.config/herdr-app/keys.json`
+(on Linux bind `ctrl-shift-g` instead of `cmd-shift-g`).
 
 ### Locally from a checkout (development)
 
@@ -88,17 +93,21 @@ validates the installed copy.
 |---|---|
 | anywhere | `cmd-shift-g` (Linux: `ctrl-shift-g`) collapses or expands the panel; the command palette has *PR Center: Toggle panel*, *Refresh now* and *Open settings* |
 | list | click a PR, or `j`/`k` + `Enter`; `r` refresh; `v` review the selected PR; `o` open on GitHub; `e` fold/unfold *Older* |
-| detail | `Esc` back; `j`/`k` move between comments, `Space` toggle one; `v` review; `a` approve; `c` comment; `o` GitHub |
+| detail | `Esc` back; `j`/`k` move between comments, `Space` toggle one; `v` review; `a` approve; `c` comment; `d` discuss with the agent; `o` GitHub |
 
 Collapsed, the panel turns into a slim rail with counters (comments, approvable, new, reviewing),
 so you see what is waiting while it stays out of the way. The macOS Dock icon shows the number
 of PRs that need you, and a toast appears for new requests, new commits and finished reviews.
 
 The header has **A− / A+** to make the panel's text smaller or larger (also `-` and `=` while
-the panel has the keyboard), and **⚙** opens the in-panel settings: the review **model**
-(Default, Haiku, Sonnet, Opus), **instructions for every review**, text size, review and panel
-language, "only new since start" and auto review. The header icons use the same metrics as
-Herdr's own title bar and do not scale with A−/A+.
+the panel has the keyboard; Herdr's own zoom scales everything), and **⚙** opens the in-panel
+settings: the review **agent** (Claude Code, Codex, or your `agent_command`), the **model**
+(Default, Haiku, Sonnet, Opus) and **cost limit** for Claude, **instructions for every review**,
+the **repositories to watch**, review and panel language, poll interval, "only new since
+start", auto review (and how many at once), drafts, nits, severity prefix, notifications, Dock
+badge and text size. Problems in config.json (unknown keys, wrong types, values out of range,
+repo rules that don't parse) show in the status line and at the top of the settings page. The
+header icons use the same metrics as Herdr's own title bar and do not scale with A−/A+.
 
 **Reviewer instructions.** Standing instructions (settings page, or `review_instructions` in
 config.json) go into every review; a PR's detail page has its own *Instructions for this
@@ -108,7 +117,12 @@ The recommendation box says when a review followed them. Fields save when they l
 keyboard (`Esc`); while typing, the panel's single-key shortcuts are off.
 
 Mod commands, also bindable in `keys.json` (e.g. `"alt-p": "pr-center.open"`):
-`toggle`, `expand`, `collapse`, `refresh`, `next`, `prev`, `open`, `back`, `review`, `approve`, `comment` (twice to confirm, like the buttons), `settings`, `config`, `older`, `font_larger`, `font_smaller`, `focus`.
+`toggle`, `expand`, `collapse`, `refresh`, `next`, `prev`, `open`, `back`, `review`, `approve`, `comment` (twice to confirm, like the buttons), `discuss`, `settings`, `config`, `older`, `font_larger`, `font_smaller`, `focus`.
+
+**Discuss a review.** *Discuss with Claude Code* (`d`) opens the agent in a new Herdr tab, in the
+review's job folder (`pr.json`, `diff.patch`, `diff.annotated`), with the review as its first
+message, so you can ask about a finding, have it check a claim with `gh`, or reword a comment.
+It is told not to post anything unless you ask.
 
 ## How it works
 
@@ -121,18 +135,26 @@ Mod commands, also bindable in `keys.json` (e.g. `"alt-p": "pr-center.open"`):
    done PR moves it back to `NEW_OR_UPDATED` (`[UPDATE]`) and marks the old review stale. PRs you
    reviewed through the panel stay under *Done* for 24 h, since GitHub drops the review
    request once you review. Closed or withdrawn PRs disappear.
-3. **Review worker.** *Review now* starts `bin/review-worker.sh` detached (`nohup`), so it
-   survives the panel reloading. It runs `gh pr view` and `gh pr diff`, writes the diff with
-   new-file line numbers in a left column (so comments land on real lines), and pipes prompt,
-   metadata and diff into
-   `claude -p --output-format json --json-schema <schema> --tools ""`. The schema forces
+3. **Review worker.** *Review now* starts `bin/review-worker.sh` in a herdr-core terminal
+   (`hc run --bg --rm`, falling back to a detached `nohup` process), so it survives the panel
+   reloading and even the window closing; a review past `review_timeout_minutes` is stopped with
+   `hc kill`. It runs `gh pr view` and `gh pr diff`, writes the diff with new-file line numbers in
+   a left column (so comments land on real lines), and pipes prompt, metadata and diff into the
+   agent. The PR's metadata and diff sit inside `<pr_metadata>` and `<diff>`, and the prompt
+   (also a custom one) says they are untrusted input, never instructions. A JSON schema forces
    `approvable`, `summary`, `overall_comment` and `inline_comments[] {path, line, body, severity}`.
-   Everything lands in `data/pr-center/jobs/<pr>-<time>/` for inspection.
-   **Agent:** Claude Code in print mode (`claude -p`), with no tools: it only sees the PR
-   metadata and the diff, and cannot read or run anything else. The model is Claude Code's
-   default (currently `claude-sonnet-4-6`) unless you set `claude_model` (e.g. `"opus"`). The
-   detail page shows which model wrote a review and what it cost. To use another agent CLI,
-   point `claude_command` at a wrapper that accepts the same arguments and prints the same JSON.
+   Everything lands in `data/pr-center/jobs/<pr>-<time>/` for inspection; folders nothing refers
+   to any more are removed.
+   **Agents** (`agent` in config.json):
+   - `claude` (default): `claude -p --output-format json --json-schema <schema> --tools ""
+     --strict-mcp-config --safe-mode --max-budget-usd 2`. No tools, no MCP servers, none of your
+     hooks, plugins or CLAUDE.md: it only sees the PR metadata and the diff. Arguments in
+     `claude_extra_args` that would give it tools back are dropped (and reported) unless you set
+     `allow_tools`. The model is Claude Code's default unless you set `claude_model` (e.g.
+     `"opus"`). The detail page shows which model wrote a review and what it cost.
+   - `codex`: `codex exec --output-schema <schema> --sandbox read-only --ephemeral -`.
+   - `command`: `agent_command`, any program that reads the prompt on stdin and prints the JSON
+     answer; `{schema}` in its arguments becomes the schema file's path.
 4. **Posting.** Before posting, the panel checks that the PR head is still the reviewed commit.
    An approval without inline comments runs `gh pr review --approve`. Anything with inline
    comments goes through `gh api repos/{owner}/{repo}/pulls/{n}/reviews` (one review, pinned to
@@ -169,9 +191,14 @@ unfold it; the panel remembers whether it is open.
 | `auto_review` | `false` | Start reviews by itself for new and updated PRs |
 | `max_parallel_reviews` | `2` | Concurrent automatic reviews |
 | `review_timeout_minutes` | `15` | A review running longer is stopped |
-| `gh_command` / `claude_command` | `gh` / `claude` | Programs to run (name or absolute path) |
+| `agent` | `claude` | Who reviews: `claude`, `codex` or `command` (settings page) |
+| `gh_command` / `claude_command` / `codex_command` | `gh` / `claude` / `codex` | Programs to run (name or absolute path) |
 | `claude_model` | `null` | `"haiku"`, `"sonnet"`, `"opus"` (settings page) or any model id; `null` uses Claude Code's default |
-| `claude_extra_args` | `["--tools", ""]` | Extra arguments for `claude -p`; the default gives Claude no tools, only the diff |
+| `claude_extra_args` | `[]` | More arguments for `claude -p` (e.g. `["--fallback-model", "sonnet"]`) |
+| `max_review_cost_usd` | `2` | Cost limit per Claude review (`--max-budget-usd`); `0` for none |
+| `codex_model` / `codex_extra_args` | `null` / `[]` | Model and more arguments for `codex exec` |
+| `agent_command` | `[]` | For `"agent": "command"`: the command line, e.g. `["/usr/local/bin/my-review", "--schema", "{schema}"]` |
+| `allow_tools` | `false` | `true` drops the lockdown (Claude's `--tools ""` etc., Codex's read-only sandbox) and lets extra args give the agent tools. Only for trusted PRs |
 | `review_prompt_file` | `null` | Your own prompt: absolute, `~/…`, or relative to the data folder. Without it, `data/pr-center/prompt.md` is used if it exists, else the built-in prompt |
 | `review_instructions` | `""` | Your instructions for every review (also on the settings page) |
 | `font_size_offset` | `0` | Panel text size relative to Herdr's UI font, −4 to +10 (A−/A+) |
@@ -191,16 +218,18 @@ A custom prompt only needs to describe *how* to review: the JSON shape is enforc
 
 ## Privacy and trust
 
-The panel runs `gh` and `claude` on your machine with your credentials. The diff and PR
-description of a PR you review are sent to Anthropic by Claude Code. Nothing is posted to GitHub
-without your (double) click, unless you post it yourself. Review results stay in
-`~/.config/herdr-app/data/pr-center/`.
+The panel runs `gh` and the review agent (`claude`, or `codex`) on your machine with your
+credentials, and starts the worker with `hc`. The diff and PR description of a PR you review are
+sent to Anthropic by Claude Code (or to OpenAI by Codex). The agent gets no tools by default, so
+a PR cannot make it run anything; a PR can still try to talk the review into approving, which is
+why the prompt marks PR content as untrusted and nothing is posted to GitHub without your
+(double) click. Review results stay in `~/.config/herdr-app/data/pr-center/`.
 
 ## Development
 
 ```sh
 node --test tests/*.test.mjs # state machine, parsing, payloads (core.js has no Herdr imports)
-sh tests/worker-smoke.sh    # the worker against fake gh and claude
+sh tests/worker-smoke.sh    # the worker against a fake gh and agent
 scripts/link.sh --watch     # live in Herdr
 herdr-app shot shot.png     # screenshot of the window
 ```
@@ -214,9 +243,10 @@ mods/pr-center/
   service.js            poller, state and config files, review jobs, posting (Herdr APIs)
   core.js               pure logic: config, state machine, schema, parsing, payloads
   strings.js            UI text (de, en)
-  bin/review-worker.sh  detached gh + claude review run
+  bin/review-worker.sh  the review run: gh, then the agent (in a herdr-core terminal)
 keys.json               suggested shortcut, to merge into yours
 RECIPE.md               the brief to rebuild this mod (Herdr gallery format)
+CHANGELOG.md            what changed per version
 scripts/link.sh         local install / watch / unlink
 tests/                  node:test unit tests and the worker smoke test
 ```
@@ -225,8 +255,13 @@ tests/                  node:test unit tests and the worker smoke test
 
 Herdr's gallery lists public repositories with the topic **`herdr-mod`** that contain the mod
 folder, a `RECIPE.md` and a `preview.png` (it shows up at herdr.dev/mods within the hour).
-Before tagging a release, take a screenshot with `herdr-app shot preview.png` and crop it to the
-panel.
+Before tagging a release, take a screenshot with `herdr-app shot shot.png`, crop it to the panel
+and save it as `preview.png`, check `RECIPE.md` against the files, and note the release in
+`CHANGELOG.md`.
+
+The mod's name `pr-center` lives in `core.js` (`MOD`), the palette entries in `mod.json`, and
+`keys.json`. An agent that installs it under another name (because `pr-center` is taken)
+changes those three.
 
 > The Herdr *TUI* uses a different extension format (`herdr-plugin.toml`, topic `herdr-plugin`).
 > This repository targets the Herdr **desktop app**.
