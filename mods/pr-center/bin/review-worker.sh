@@ -56,9 +56,9 @@ if [ -n "$boundary" ]; then
   diff_tag="diff_$boundary"
   prev_tag="earlier_review_$boundary"
 else
-  meta_tag=pr_metadata
-  diff_tag=diff
-  prev_tag=earlier_review
+  meta_tag="pr_metadata"
+  diff_tag="diff"
+  prev_tag="earlier_review"
 fi
 
 finish() {
@@ -84,6 +84,8 @@ command -v "$agent" > /dev/null 2>&1 || {
 # Lock files and generated files (by name, or with lines too long to be written by hand, such
 # as compiled message catalogs) keep their header and a one-line note instead of their hunks:
 # they cost the most tokens and say the least. diff.patch keeps them, for anchoring.
+# The program is awk's, not the shell's: $0 and friends stay as they are.
+# shellcheck disable=SC2016
 annotate='
   function generated(p) {
     return p ~ /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|Gemfile\.lock|poetry\.lock|Pipfile\.lock|composer\.lock|uv\.lock|go\.sum|mix\.lock|flake\.lock|pubspec\.lock|Podfile\.lock|packages\.lock\.json)$/ ||

@@ -36,11 +36,11 @@ grep -q '^     2 +TWO$' "$tmp/job/diff.annotated" || fail "annotation of added l
 grep -q '^       -two$' "$tmp/job/diff.annotated" || fail "annotation of removed line"
 grep -q 'Review this.' "$tmp/prompt-seen.txt" || fail "instructions in prompt"
 grep -q '"headRefOid":"aaa"' "$tmp/prompt-seen.txt" || fail "metadata in prompt"
-grep -q '^<diff>$' "$tmp/prompt-seen.txt" && grep -q '^</diff>$' "$tmp/prompt-seen.txt" || fail "diff marked as untrusted"
+{ grep -q '^<diff>$' "$tmp/prompt-seen.txt" && grep -q '^</diff>$' "$tmp/prompt-seen.txt"; } || fail "diff marked as untrusted"
 grep -q '^<pr_metadata>$' "$tmp/prompt-seen.txt" || fail "metadata marked as untrusted"
 [ "$(sed -n 1p "$tmp/args-seen.txt")" = "-p" ] || fail "claude runs with -p"
 [ "$(tail -n 1 "$tmp/args-seen.txt")" = "" ] || fail "empty --tools value survives"
-[ "$(cat "$tmp/job/checkout")" = "no" ] && [ ! -e "$tmp/job/src" ] || fail "diff only: no checkout"
+{ [ "$(cat "$tmp/job/checkout")" = "no" ] && [ ! -e "$tmp/job/src" ]; } || fail "diff only: no checkout"
 
 # With a clone URL the worker checks pull/7/head out into src/: no .git, no secrets, no symlinks.
 mkdir -p "$tmp/origin"
@@ -58,10 +58,10 @@ sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job2" "https://github.com/a
 [ "$(cat "$tmp/job2/checkout")" = "yes" ] || fail "checkout: $(cat "$tmp/job2/checkout.err")"
 grep -q 'export const x' "$tmp/job2/src/app/x.js" || fail "checkout has the PR's files"
 [ ! -e "$tmp/job2/src/.git" ] || fail "checkout keeps no .git"
-[ ! -e "$tmp/job2/src/.env" ] && [ ! -e "$tmp/job2/src/.env.local" ] && [ ! -e "$tmp/job2/src/app/server.key" ] || fail "secrets removed"
-[ ! -e "$tmp/job2/src/Deploy.PEM" ] && [ ! -e "$tmp/job2/src/.git-credentials" ] || fail "secrets removed whatever their case"
-grep -q '^<diff_k3y9suffix01>$' "$tmp/prompt-seen.txt" && grep -q '^</pr_metadata_k3y9suffix01>$' "$tmp/prompt-seen.txt" || fail "tags carry the job's suffix"
-[ -f "$tmp/job2/src/escape" ] && [ ! -L "$tmp/job2/src/escape" ] || fail "symlinks become plain files"
+{ [ ! -e "$tmp/job2/src/.env" ] && [ ! -e "$tmp/job2/src/.env.local" ] && [ ! -e "$tmp/job2/src/app/server.key" ]; } || fail "secrets removed"
+{ [ ! -e "$tmp/job2/src/Deploy.PEM" ] && [ ! -e "$tmp/job2/src/.git-credentials" ]; } || fail "secrets removed whatever their case"
+{ grep -q '^<diff_k3y9suffix01>$' "$tmp/prompt-seen.txt" && grep -q '^</pr_metadata_k3y9suffix01>$' "$tmp/prompt-seen.txt"; } || fail "tags carry the job's suffix"
+{ [ -f "$tmp/job2/src/escape" ] && [ ! -L "$tmp/job2/src/escape" ]; } || fail "symlinks become plain files"
 grep -q 'checkout of the PR' "$tmp/prompt-seen.txt" && fail "no failure note when the checkout worked"
 
 # A checkout that fails is no error: the review goes on with the diff, and the prompt says so.
@@ -69,7 +69,7 @@ rm -rf "$tmp/job3"; mkdir -p "$tmp/job3"; echo "Review this." > "$tmp/job3/instr
 sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job3" "https://github.com/acme/api/pull/7" \
   "$tmp/bin/gh" 100000 "file://$tmp/no-such-repo" "$tmp/bin/claude" -p
 [ "$(cat "$tmp/job3/code")" = "0" ] || fail "a failed checkout fails the review"
-[ "$(cat "$tmp/job3/checkout")" = "no" ] && [ ! -e "$tmp/job3/src" ] || fail "failed checkout leaves no src"
+{ [ "$(cat "$tmp/job3/checkout")" = "no" ] && [ ! -e "$tmp/job3/src" ]; } || fail "failed checkout leaves no src"
 grep -q 'checkout of the PR.s files failed' "$tmp/prompt-seen.txt" || fail "failed checkout is told to the agent"
 
 # Lock files and machine-written files reach the agent as a note, not their hunks; prose and code stay.
@@ -94,7 +94,7 @@ sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job4" "https://github.com/a
   "$tmp/bin/gh-gen" 100000 - "$tmp/bin/claude" -p
 grep -q 'lockold\|locknew' "$tmp/job4/diff.annotated" && fail "lock file hunks reach the agent"
 grep -q '^\[Lock or generated file, 2 changed line(s)' "$tmp/job4/diff.annotated" || fail "lock file note"
-grep -q '^diff --git a/src/messages.js' "$tmp/job4/diff.annotated" && grep -q '^\[Machine-written file' "$tmp/job4/diff.annotated" || fail "machine-written file note"
+{ grep -q '^diff --git a/src/messages.js' "$tmp/job4/diff.annotated" && grep -q '^\[Machine-written file' "$tmp/job4/diff.annotated"; } || fail "machine-written file note"
 [ "$(grep -c "$long" "$tmp/job4/diff.annotated")" = "4" ] || fail "prose with long lines stays"
 grep -q '^     2 +TWO$' "$tmp/job4/diff.annotated" || fail "code after skipped files stays"
 grep -q 'locknew' "$tmp/job4/diff.patch" || fail "diff.patch keeps everything for anchoring"
@@ -106,7 +106,7 @@ printf 'a.txt\n' > "$tmp/job5/previous-paths.txt"
 printf 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -2 +2 @@\n-Two\n+TWO\n' > "$tmp/job5/interdiff.patch"
 sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job5" "https://github.com/acme/api/pull/7" \
   "$tmp/bin/gh-gen" 100000 - "$tmp/bin/claude" -p
-grep -q '^<earlier_review>$' "$tmp/prompt-seen.txt" && grep -q '"Uppercase?"' "$tmp/prompt-seen.txt" || fail "earlier review in the prompt"
+{ grep -q '^<earlier_review>$' "$tmp/prompt-seen.txt" && grep -q '"Uppercase?"' "$tmp/prompt-seen.txt"; } || fail "earlier review in the prompt"
 grep -q '^## Changes since your earlier review' "$tmp/prompt-seen.txt" || fail "changes since in the prompt"
 grep -q '^## The PR.s current diff of the files your earlier comments are on' "$tmp/prompt-seen.txt" || fail "commented files in the prompt"
 grep -q 'locknew' "$tmp/prompt-seen.txt" && fail "a follow-up does not send files nobody commented on"
@@ -115,7 +115,7 @@ grep -q 'cannot be told apart' "$tmp/prompt-seen.txt" && fail "no rewrite note w
 rm -f "$tmp/job5/interdiff.patch" "$tmp/job5/code"
 sh "$root/mods/pr-center/bin/review-worker.sh" "$tmp/job5" "https://github.com/acme/api/pull/7" \
   "$tmp/bin/gh-gen" 100000 - "$tmp/bin/claude" -p
-grep -q 'cannot be told apart' "$tmp/prompt-seen.txt" && grep -q '^## Annotated diff' "$tmp/prompt-seen.txt" || fail "rewritten branch: whole diff with a note"
+{ grep -q 'cannot be told apart' "$tmp/prompt-seen.txt" && grep -q '^## Annotated diff' "$tmp/prompt-seen.txt"; } || fail "rewritten branch: whole diff with a note"
 
 # A missing agent exits 12 without calling gh.
 rm -f "$tmp/job/code"
