@@ -688,6 +688,13 @@ export function ago(iso, now = Date.now()) {
   return `${Math.floor(s / 86400)}d`;
 }
 
+// Like ago, but below a minute it is "now": for text that should not redraw every second.
+export function agoCoarse(iso, now = Date.now()) {
+  const t = typeof iso === "number" ? iso : Date.parse(iso);
+  if (!Number.isFinite(t)) return "";
+  return now - t < 60000 ? "now" : ago(t, now);
+}
+
 export const repoName = (repo) => repo.split("/").pop();
 
 // Exit codes written by bin/review-worker.sh.

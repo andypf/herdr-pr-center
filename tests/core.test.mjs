@@ -285,6 +285,8 @@ test("configWarnings says what was ignored or changed", () => {
 test("helpers", () => {
   assert.equal(core.safeKey("acme/api#7"), "acme_api_7");
   assert.equal(core.ago(0, 90_000), "1m");
+  assert.equal(core.agoCoarse(0, 59_000), "now");
+  assert.equal(core.agoCoarse(0, 61_000), "1m");
   assert.equal(core.repoName("acme/api"), "api");
 });
 

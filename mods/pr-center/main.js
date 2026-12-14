@@ -9,6 +9,7 @@ import { hub } from "./service.js";
 
 const { STATUS, MOD } = core;
 const ARM_MS = 4000;
+const NOTICE_MS = 12000;
 const RAIL_BELOW = 140; // narrower than this, draw the rail
 
 // Theme colors can carry their own alpha (#rrggbbaa); replace it rather than append.
@@ -79,11 +80,13 @@ export default class PrCenter extends View {
       this.fillSettingsFields();
       cx.notify();
     });
-    cx.timer.every(1000, (cx) => this.hub.tick(this.copy, cx));
-    cx.timer.every(400, (cx) => {
+    // One timer per copy: the leader polls, and every copy redraws only when what it shows
+    // changed (data, an armed button running out, the status line's age or notice).
+    cx.timer.every(1000, (cx) => {
+      this.hub.tick(this.copy, cx);
       const armedOut = this.armed && Date.now() > this.armed.until;
       if (armedOut) this.armed = null;
-      if (this.hub.rev !== this.seenRev || armedOut) cx.notify();
+      if (this.hub.rev !== this.seenRev || armedOut || this.statusStamp() !== this.seenStamp) cx.notify();
     });
     cx.spawn(async (cx) => {
       for (;;) {
@@ -350,11 +353,18 @@ export default class PrCenter extends View {
     cx.notify();
   }
 
+  // What the status line shows that changes with time alone: the poll's age (in minutes, so it
+  // changes once a minute) and whether a notice is still up.
+  statusStamp() {
+    const h = this.hub;
+    return `${core.agoCoarse(h.state.lastPollAt)}|${Boolean(h.notice && Date.now() - h.notice.at < NOTICE_MS)}`;
+  }
+
   statusLine(t) {
     const h = this.hub, s = h.state;
     const err = s.lastError;
-    const notice = h.notice && Date.now() - h.notice.at < 12000 ? h.notice : null;
-    const line = h.polling ? this.t.polling : s.lastPollAt ? this.t.last_poll(core.ago(s.lastPollAt)) : this.t.never_polled;
+    const notice = h.notice && Date.now() - h.notice.at < NOTICE_MS ? h.notice : null;
+    const line = h.polling ? this.t.polling : s.lastPollAt ? this.t.last_poll(core.agoCoarse(s.lastPollAt)) : this.t.never_polled;
     const c = h.config;
     const filter = [
       c.repos.length ? this.t.filter_repos(c.repos.length) : this.t.filter_all_repos,
@@ -661,6 +671,7 @@ export default class PrCenter extends View {
 
   draw(_cx) {
     this.seenRev = this.hub.rev;
+    this.seenStamp = this.statusStamp();
     this.s = sizes(this.hub.config.font_size_offset);
     const t = theme();
     const c = core.counts(this.hub.state);
