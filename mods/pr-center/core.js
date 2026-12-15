@@ -170,9 +170,9 @@ export const PANEL_AGENTS = Object.freeze([
 // Folders package managers install into that a GUI app's PATH may lack (Homebrew, MacPorts).
 export const EXTRA_PATH = "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/home/linuxbrew/.linuxbrew/bin";
 
-// The command that installs (or updates) a program with each package manager, as the setup
-// card shows it. bin/setup-gh.sh and bin/setup-gh.ps1 run the same for gh; apt, yum and
-// zypper add GitHub's repository there first (distribution packages of gh can be years old).
+// The command that installs (or updates) a program with each package manager, as the
+// onboarding shows it. bin/setup.sh and bin/setup.ps1 run the same; apt, yum and zypper add
+// GitHub's repository there first for gh (distribution packages of gh can be years old).
 export const INSTALL = Object.freeze({
   gh: {
     winget: "winget install --id GitHub.cli -e", scoop: "scoop install gh", choco: "choco install gh",
@@ -198,11 +198,27 @@ export const INSTALL = Object.freeze({
 // package manager.
 export const installCommand = (what, os) => INSTALL[what]?.[os?.pm] ?? null;
 
-// "Windows · winget", "WSL · apt", "macOS": for the setup card.
+// The package manager of a Linux distribution, from /etc/os-release's ID and ID_LIKE
+// ("ubuntu debian", "rocky rhel centos fedora"), or null for one not known here.
+export function distroPm(ids) {
+  const words = String(ids ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  const table = [
+    [/^(debian|ubuntu|linuxmint|pop|raspbian|elementary|zorin|kali|neon)$/, "apt"],
+    [/^(fedora|rhel|centos|rocky|almalinux|ol|amzn)$/, "dnf"],
+    [/^(arch|manjaro|endeavouros|garuda|artix)$/, "pacman"],
+    [/^(opensuse.*|suse|sles|sled)$/, "zypper"],
+    [/^alpine$/, "apk"],
+  ];
+  for (const w of words) for (const [re, pm] of table) if (re.test(w)) return pm;
+  return null;
+}
+
+// "Windows 11 (26200) · winget · AMD64", "Ubuntu 24.04.1 LTS (WSL) · apt · x86_64": for the
+// onboarding.
 export function osLabel(os) {
   if (!os) return "";
-  const name = os.wsl ? "WSL" : { windows: "Windows", macos: "macOS", linux: "Linux" }[os.kind] ?? os.kind;
-  return os.pm ? `${name} · ${os.pm}` : name;
+  const name = os.name ?? (os.wsl ? "WSL" : { windows: "Windows", macos: "macOS", linux: "Linux" }[os.kind] ?? os.kind);
+  return [os.wsl && os.name ? `${name} (WSL)` : name, os.pm, os.arch].filter(Boolean).join(" · ");
 }
 
 // Model choices offered for Claude Code; null is its own default. Any model name works in

@@ -13,13 +13,19 @@
   show as a yellow card above the list. Once all is there it says *All set* and the list comes.
   It shows at a start only when something was missing last time; otherwise the list comes at
   once, the check runs behind it, and the onboarding returns if something goes missing later.
-- **Install gh with a click.** *Install gh and log in* opens a tab on this computer (also when a
-  remote space is shown) that installs `gh` with this machine's package manager (winget, scoop,
-  choco; brew, MacPorts; apt, dnf, yum, pacman, zypper, apk) and runs `gh auth login`; everything,
-  a sudo password too, in sight. apt, yum and zypper use GitHub's own repository, distribution
-  packages can be years old. The panel checks every few seconds meanwhile, finds the new `gh` by
-  its full path (no Herdr restart for PATH) and loads the list. A `gh` too old for
-  `gh auth status --json` shows as *too old* with *Update gh*, not as logged out.
+- **Install gh and git with a click.** *Install gh and log in* opens a tab on this computer (also
+  when a remote space is shown) that installs `gh` with this machine's package manager (winget,
+  scoop, choco; brew, MacPorts; apt, dnf, yum, pacman, zypper, apk) and runs `gh auth login`;
+  everything, a sudo password or a Windows prompt too, in sight. *Install git* does the same for
+  `git`; on Windows *Install Git for Windows* brings `git` and the `sh` reviews run in. With more
+  than one missing, *Install everything missing* does all in one tab. apt, yum and zypper use
+  GitHub's own repository for `gh`, distribution packages can be years old. The panel checks
+  every few seconds meanwhile, finds what was installed by its full path (no Herdr restart for
+  PATH) and loads the list. A `gh` too old for `gh auth status --json` shows as *too old* with
+  *Update gh*, not as logged out.
+- **The exact system.** The onboarding says where it runs, e.g. *Windows 11 (26200) · winget ·
+  AMD64* or *Ubuntu 24.04 LTS (WSL) · apt · x86_64*; on Linux the distribution's own package
+  manager (from `/etc/os-release`) wins over others that happen to be there.
 - **The chosen agent counts.** The onboarding also shows when the agent picked in the settings
   is not installed, even if another one is, with *Use Claude Code* (or OpenCode) to switch;
   before, the review failed with *Review agent not found*.

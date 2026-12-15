@@ -700,32 +700,49 @@ export default class PrCenter extends View {
   }
 
   // Each setup problem: what is wrong, how to fix it on this machine (its package manager's
-  // command) and, where the panel can, the button that does it ([label, onClick] or null).
+  // command) and the buttons that do it, where the panel can ([[label, onClick], …]).
   setupFixes() {
     const h = this.hub, s = this.t, os = h.os, kind = os?.kind ?? appWindow()?.platform ?? "linux";
     const cmd = (what) => core.installCommand(what, os);
     const label = (id) => core.PANEL_AGENTS.find((a) => a.id === id)?.label ?? id;
     const other = h.installedAgent;
-    // Installs and logs in, in a tab on this computer: everything (a sudo password too) in sight.
-    const setupGh = (cx) => cx.spawn(async (cx) => {
-      const argv = await h.ghSetupArgv();
+    const can = Boolean(os?.pm);
+    const install = (items) => (cx) => this.runSetup(items, cx);
+    const login = () => { this.openLocalTab("gh login", [h.gh, "auth", "login"]); h.watchSetup(); };
+    const save = (patch) => (cx) => cx.spawn(async (cx) => { await h.setConfig(patch); cx.notify(); });
+    const gitLabel = kind === "windows" ? s.setup_git_install_windows : s.setup_git_install;
+    return {
+      gh: [s.setup_gh, s.setup_gh_hint(cmd("gh"), kind), can ? [[s.setup_gh_install, install(["gh"])]] : []],
+      gh_old: [s.setup_gh_old, s.setup_gh_old_hint(cmd("gh_update")), can ? [[s.setup_gh_update, install(["gh"])]] : []],
+      gh_login: [s.setup_gh_login, s.setup_gh_login_hint, [[s.setup_gh_login_run, login]]],
+      sh: [s.setup_sh, s.setup_sh_hint(cmd("git")), can ? [[gitLabel, install(["git"])]] : []],
+      git: [s.setup_git, s.setup_git_hint(cmd("git"), kind),
+        [...(can ? [[gitLabel, install(["git"])]] : []), [s.context_diff, save({ review_context: "diff" })]]],
+      agent: [s.setup_agent, s.setup_agent_hint, []],
+      agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other)),
+        other ? [[s.setup_use_agent(label(other)), save({ agent: other })]] : []],
+    };
+  }
+
+  // Installs `items` ("gh", "git") in a tab on this computer: everything, a sudo password or a
+  // Windows prompt too, in sight. With gh among them the tab logs it in afterwards.
+  runSetup(items, cx) {
+    const h = this.hub;
+    cx.spawn(async (cx) => {
+      const argv = await h.setupArgv(items);
       if (!argv) return;
-      this.openLocalTab("gh setup", argv);
+      this.openLocalTab(items.length > 1 ? "PR Center setup" : `${items[0]} setup`, argv);
       h.watchSetup();
       cx.notify();
     });
-    const login = () => { this.openLocalTab("gh login", [h.gh, "auth", "login"]); h.watchSetup(); };
-    const save = (patch) => (cx) => cx.spawn(async (cx) => { await h.setConfig(patch); cx.notify(); });
-    return {
-      gh: [s.setup_gh, s.setup_gh_hint(cmd("gh"), kind), os?.pm ? [s.setup_gh_install, setupGh] : null],
-      gh_old: [s.setup_gh_old, s.setup_gh_old_hint(cmd("gh_update")), os?.pm ? [s.setup_gh_update, setupGh] : null],
-      gh_login: [s.setup_gh_login, s.setup_gh_login_hint, [s.setup_gh_login_run, login]],
-      sh: [s.setup_sh, s.setup_sh_hint(cmd("git")), null],
-      git: [s.setup_git, s.setup_git_hint(cmd("git"), kind), [s.context_diff, save({ review_context: "diff" })]],
-      agent: [s.setup_agent, s.setup_agent_hint, null],
-      agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other)),
-        other ? [s.setup_use_agent(label(other)), save({ agent: other })] : null],
-    };
+  }
+
+  // "Install everything missing (gh, git)", when more than one thing can be installed.
+  installAllButton(t) {
+    const items = this.hub.installables();
+    if (items.length < 2) return null;
+    const names = items.map((i) => (i === "git" && this.hub.os?.kind === "windows" ? "Git for Windows" : i)).join(", ");
+    return this.button(t, "prc-setup-all", this.t.setup_install_all(names), (cx) => this.runSetup(items, cx), { kind: "primary" });
   }
 
   recheck(cx) {
@@ -797,8 +814,11 @@ export default class PrCenter extends View {
       const [glyph, color] = { ok: ["✓", t.success], red: ["✗", t.error], todo: ["✗", t.foreground], wait: ["○", t.dim], warn: ["⚠", t.warn] }[r.state];
       return box.text_color(color).child(glyph);
     };
+    // A row's buttons: the first one stands out, the others are quieter, side by side.
+    const buttons = (prefix, actions) => h_flex().w_full().gap(8).children(actions.map(([text, onClick], i) =>
+      this.button(t, `${prefix}-${i}`, text, onClick, { grow: true })));
     const rowView = (r) => {
-      const [, how, action] = r.problem ? fixes[r.problem] : [null, null, null];
+      const [, how, actions] = r.problem ? fixes[r.problem] : [null, null, []];
       const st = r.problem ? s.ob_status[r.problem] : null;
       const text = st ? (typeof st === "function" ? st(label(c.agent)) : st) : r.text;
       return h_flex().id(`prc-ob-${r.id}`).w_full().gap(6).items_start()
@@ -810,12 +830,14 @@ export default class PrCenter extends View {
               .text_color(r.state === "red" ? t.error : r.problem ? t.foreground : t.muted).child(text))))
           .when(Boolean(how), (el) => el.child(div().text_size(this.s.small).text_color(t.muted).child(how)))
           .when(r.state === "warn", (el) => el.child(div().text_size(this.s.tiny).text_color(t.dim).child(s.ob_optional)))
-          .when(Boolean(action), (el) => el.child(this.button(t, `prc-ob-fix-${r.id}`, action[0], action[1]))));
+          .when(actions.length > 0, (el) => el.child(buttons(`prc-ob-fix-${r.id}`, actions))));
     };
+    const all = checked && !ready ? this.installAllButton(t) : null;
     return v_flex().id("prc-onboarding").flex_1().min_h(0).overflow_y_scrollbar().p(12).gap(12)
       .child(v_flex().gap(4)
         .child(div().text_size(this.s.h1).font_semibold().text_color(titleColor).child(title))
         .child(div().text_size(this.s.small).text_color(t.muted).child(ready ? s.ob_ready : s.ob_intro(core.osLabel(os)))))
+      .when(Boolean(all), (el) => el.child(all))
       .child(v_flex().p(10).gap(12).rounded(8).bg(t.card).border_1()
         .border_color(red ? alpha(t.error, "66") : t.border)
         .children(rows.map(rowView)))
@@ -831,11 +853,12 @@ export default class PrCenter extends View {
       .bg(alpha(t.warn, "12")).border_1().border_color(alpha(t.warn, "55"))
       .child(div().text_size(this.s.small).font_semibold().text_color(t.warn).child(`⚠ ${this.t.ob_warn_title}`))
       .children(warns.map((id) => {
-        const [what, how, action] = fixes[id];
+        const [what, how, actions] = fixes[id];
         return v_flex().gap(4)
           .child(div().text_size(this.s.body).font_medium().text_color(t.foreground).child(what))
           .child(div().text_size(this.s.small).text_color(t.muted).child(how))
-          .when(Boolean(action), (el) => el.child(this.button(t, `prc-warn-${id}`, action[0], action[1])));
+          .when(actions.length > 0, (el) => el.child(h_flex().w_full().gap(8).children(actions.map(([text, onClick], i) =>
+            this.button(t, `prc-warn-${id}-${i}`, text, onClick, { grow: true })))));
       }))
       .child(this.recheckButton(t));
   }

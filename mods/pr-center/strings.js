@@ -30,6 +30,9 @@ const en = {
   setup_git_hint: (cmd, kind) => `${cmd ? `Install it: ${cmd}` : kind === "windows" ? "Install Git for Windows (git-scm.com)"
     : kind === "macos" ? "Install it: xcode-select --install" : "Install git with your package manager"}, or switch the settings to Diff only.`,
   setup_watching: "Waiting for the setup tab: checking every few seconds…",
+  setup_git_install: "Install git",
+  setup_git_install_windows: "Install Git for Windows",
+  setup_install_all: (names) => `Install everything missing (${names})`,
   // The onboarding: one row per requirement, shown until the blocking ones are there.
   ob_title: "Set up PR Center",
   ob_title_red: "Setup needed",
@@ -345,6 +348,9 @@ const de = {
   setup_git_hint: (cmd, kind) => `${cmd ? `Installieren: ${cmd}` : kind === "windows" ? "Git for Windows installieren (git-scm.com)"
     : kind === "macos" ? "Installieren: xcode-select --install" : "git über den Paketmanager installieren"}, oder in den Einstellungen auf Nur Diff umstellen.`,
   setup_watching: "Warte auf den Setup-Tab: prüfe alle paar Sekunden…",
+  setup_git_install: "git installieren",
+  setup_git_install_windows: "Git for Windows installieren",
+  setup_install_all: (names) => `Alles Fehlende installieren (${names})`,
   ob_title: "PR Center einrichten",
   ob_title_red: "Einrichtung nötig",
   ob_title_checking: "Prüfe deine Einrichtung…",

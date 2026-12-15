@@ -126,68 +126,95 @@ class Hub {
   // checkout (Diff + repository). Started directly, so a missing program rejects instead of
   // hiding behind sh. hc is not checked: Herdr itself does not run without it.
   async detectTools() {
-    const runs = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.code === 0;
-    const [gh, git, sh] = await Promise.all([this.findGh(), runs("git", ["--version"]), this.findShell()]);
+    const [gh, git] = await Promise.all([this.findGh(), this.findGit()]);
+    // The sh comes after git: on Windows it is found next to git.
+    const sh = await this.findShell(git);
     if (sh) this.sh = sh;
     this.gh = gh ?? this.config.gh_command;
-    return { gh: Boolean(gh), git, sh: Boolean(sh) };
+    this.git = git ?? "git";
+    return { gh: Boolean(gh), git: Boolean(git), sh: Boolean(sh) };
   }
 
-  // gh as configured, else where installers put it: Herdr keeps the PATH it started with, so a
-  // gh installed meanwhile (the setup tab) is found by its full path, without a restart. A
-  // gh_command of the person's own is used as it is.
+  // The first of `candidates` that answers `args`, or null. Herdr keeps the PATH it started
+  // with, so a program installed meanwhile (the setup tab) is found by its full path, without
+  // a restart.
+  async firstWorking(candidates, args) {
+    for (const c of candidates) {
+      if ((await exec(c, args, { timeout: 15000 }).catch(() => null))?.code === 0) return c;
+    }
+    return null;
+  }
+
+  // gh as configured, else where installers put it. A gh_command of the person's own is used
+  // as it is.
   async findGh() {
-    const works = async (cmd) => (await exec(cmd, ["--version"], { timeout: 15000 }).catch(() => null))?.code === 0;
     const own = this.config.gh_command;
-    if (await works(own)) return own;
-    if (own !== "gh") return null;
+    if (own !== "gh") return this.firstWorking([own], ["--version"]);
     const h = home();
     const windows = ["C:/Program Files/GitHub CLI/gh.exe", `${h}/AppData/Local/Microsoft/WinGet/Links/gh.exe`, `${h}/scoop/shims/gh.exe`, "C:/ProgramData/chocolatey/bin/gh.exe"];
     const unix = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/usr/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", `${h}/.local/bin/gh`];
     // Windows first on Windows; under WSL the Linux places answer.
-    const candidates = appWindow()?.platform === "windows" ? [...windows, ...unix] : unix;
-    for (const c of candidates) if (await works(c)) return c;
-    return null;
+    return this.firstWorking(["gh", ...(appWindow()?.platform === "windows" ? [...windows, ...unix] : unix)], ["--version"]);
   }
 
-  // Where the panel's programs run and how to install them there: { kind, wsl, pm }.
+  // git on PATH, else where installers put it (Git for Windows, Homebrew, MacPorts).
+  async findGit() {
+    const h = home();
+    const windows = ["C:/Program Files/Git/cmd/git.exe", "C:/Program Files (x86)/Git/cmd/git.exe", `${h}/AppData/Local/Programs/Git/cmd/git.exe`, `${h}/scoop/shims/git.exe`];
+    const unix = ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git", "/opt/local/bin/git", "/home/linuxbrew/.linuxbrew/bin/git"];
+    return this.firstWorking(["git", ...(appWindow()?.platform === "windows" ? [...windows, ...unix] : unix)], ["--version"]);
+  }
+
+  // Exactly where the panel's programs run, and how to install them there:
+  //   { kind, wsl, name, arch, pm }
   // kind: "windows" | "macos" | "linux" (WSL counts as Linux: exec runs in the distro then);
-  // pm: the package manager, or null when none known is there.
+  // name: "Windows 11 (26200)", "macOS 15.2", "Ubuntu 24.04.1 LTS"; arch: "AMD64", "arm64", "x86_64";
+  // pm: the package manager, or null when none known is there. On Linux the distribution's own
+  // (from /etc/os-release) wins over others that happen to be there (Homebrew on Ubuntu: apt).
   async detectOs() {
     const platform = appWindow()?.platform ?? "linux";
-    let kind = platform, wsl = false;
-    if (platform === "windows") {
-      const u = await this.posix("uname -s", [], { timeout: 15000 }).catch(() => null);
-      if (u?.code === 0 && /^linux/i.test(u.stdout.trim())) { kind = "linux"; wsl = true; }
+    const u = await this.posix([
+      'os=$(uname -s); arch=$(uname -m)',
+      'if [ "$os" = Darwin ]; then echo "macos|macOS $(sw_vers -productVersion 2> /dev/null)|$arch|"',
+      'elif [ "$os" = Linux ]; then [ -r /etc/os-release ] && . /etc/os-release; echo "linux|${PRETTY_NAME:-Linux}|$arch|${ID:-} ${ID_LIKE:-}"',
+      'else echo "windows|||"; fi',
+    ].join("\n"), [], { timeout: 15000 }).catch(() => null);
+    let [kind, name, arch, ids] = u?.code === 0 ? u.stdout.trim().split("|") : [platform === "windows" ? "windows" : platform, "", "", ""];
+    if (!["windows", "macos", "linux"].includes(kind)) kind = platform;
+    const wsl = platform === "windows" && kind === "linux";
+    if (kind === "windows") {
+      // "Microsoft Windows [Version 10.0.26200.1234]": build 22000 and up is Windows 11.
+      const v = await exec("cmd", ["/c", "ver"], { timeout: 15000 }).catch(() => null);
+      const build = Number(/\d+\.\d+\.(\d+)/.exec(v?.stdout ?? "")?.[1]);
+      name = build ? `Windows ${build >= 22000 ? 11 : 10} (${build})` : "Windows";
+      const a = await exec("cmd", ["/c", "echo %PROCESSOR_ARCHITECTURE%"], { timeout: 15000 }).catch(() => null);
+      arch = a?.code === 0 ? a.stdout.trim() : "";
     }
     let pm = null;
     if (kind === "windows") {
-      for (const m of ["winget", "scoop", "choco"]) {
-        if ((await exec(m, ["--version"], { timeout: 15000 }).catch(() => null))?.code === 0) { pm = m; break; }
-      }
+      pm = (await this.firstWorking(["winget", "scoop", "choco"], ["--version"]));
     } else {
-      const wanted = kind === "macos" ? ["brew", "port"] : ["apt-get", "dnf", "yum", "pacman", "zypper", "apk", "brew"];
+      const own = kind === "linux" ? core.distroPm(ids) : null;
+      const wanted = [...new Set([own, ...(kind === "macos" ? ["brew", "port"] : ["apt-get", "dnf", "yum", "pacman", "zypper", "apk", "brew"])].filter(Boolean))];
       const r = await this.posix(`PATH="$PATH:${core.EXTRA_PATH}"; for m in "$@"; do command -v "$m" > /dev/null 2>&1 && { echo "$m"; exit 0; }; done; exit 1`, wanted, { timeout: 15000 }).catch(() => null);
       pm = r?.code === 0 ? r.stdout.trim().replace(/^apt-get$/, "apt") : null;
     }
-    return { kind, wsl, pm };
+    return { kind, wsl, name: name || null, arch: arch || null, pm };
   }
 
   // The sh every POSIX call goes through. macOS and Linux always have one. Native Windows has
   // none on PATH, but Git for Windows brings one: found next to git, or where its installer
   // puts it, and used by its full path, so nobody has to change PATH. (Under WSL, or with Git
   // Bash on PATH, plain "sh" answers first.)
-  async findShell() {
+  async findShell(git = "git") {
     if (appWindow()?.platform !== "windows") return "sh";
-    const works = async (cmd) => (await exec(cmd, ["-c", "exit 0"], { timeout: 15000 }).catch(() => null))?.code === 0;
     const candidates = ["sh"];
     // "C:/Program Files/Git/<mingw64|ucrt64|clang64|…>/libexec/git-core" -> "C:/Program Files/Git/bin/sh.exe"
-    const r = await exec("git", ["--exec-path"], { timeout: 15000 }).catch(() => null);
+    const r = git ? await exec(git, ["--exec-path"], { timeout: 15000 }).catch(() => null) : null;
     const root = r?.code === 0 ? /^(.*)[\\/][^\\/]+[\\/]libexec[\\/]git-core[\\/]?$/i.exec(r.stdout.trim())?.[1] : null;
     if (root) candidates.push(`${root}/bin/sh.exe`);
     candidates.push("C:/Program Files/Git/bin/sh.exe", "C:/Program Files (x86)/Git/bin/sh.exe", `${home()}/AppData/Local/Programs/Git/bin/sh.exe`);
-    for (const c of candidates) if (await works(c)) return c;
-    return null;
+    return this.firstWorking(candidates, ["-c", "exit 0"]);
   }
 
   // Runs a POSIX shell snippet through that sh: "$1"… are `args`.
@@ -235,20 +262,32 @@ class Hub {
     return !p.includes("gh") && !p.includes("gh_old") && !p.includes("gh_login");
   }
 
-  // The argv that installs (or updates) gh and logs it in, for a Herdr tab on this computer:
-  // the PowerShell script on Windows, the sh one elsewhere (WSL: with the script's Linux path).
-  // null when no known package manager is there.
-  async ghSetupArgv() {
+  // What the setup scripts can install that is missing here: "gh" (missing or too old) and
+  // "git" (on Windows Git for Windows, which brings the sh too). [] without a known package
+  // manager.
+  installables() {
+    if (!this.os?.pm) return [];
+    const p = new Set(this.setupProblems());
+    const out = [];
+    if (p.has("gh") || p.has("gh_old")) out.push("gh");
+    if (p.has("git") || p.has("sh")) out.push("git");
+    return out;
+  }
+
+  // The argv that installs (or updates) `items` ("gh", "git") and, with gh among them, logs it
+  // in, for a Herdr tab on this computer: the PowerShell script on Windows, the sh one elsewhere
+  // (WSL: with the script's Linux path). null when no known package manager is there.
+  async setupArgv(items) {
     const os = this.os;
-    if (!os?.pm) return null;
+    if (!os?.pm || !items.length) return null;
     const bin = `${appHome()}/mods/${core.MOD}/bin`;
-    if (os.kind === "windows") return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `${bin}/setup-gh.ps1`, "-Manager", os.pm];
-    let script = `${bin}/setup-gh.sh`;
+    if (os.kind === "windows") return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `${bin}/setup.ps1`, "-Manager", os.pm, "-Install", items.join(",")];
+    let script = `${bin}/setup.sh`;
     if (os.wsl) {
       const r = await this.posix('wslpath -u "$1"', [script]).catch(() => null);
       if (r?.code === 0) script = r.stdout.trim();
     }
-    return ["sh", script, os.pm];
+    return ["sh", script, os.pm, ...items];
   }
 
   // While a setup tab runs, check every few seconds (for a quarter of an hour) instead of every
@@ -424,8 +463,13 @@ class Hub {
     if (now - this.detectedAt >= DETECT_MS) cx.spawn(async () => this.detect());
     else if (now < this.setupUntil && now - this.detectedAt >= SETUP_CHECK_MS) {
       cx.spawn(async () => {
+        const could = this.canPoll;
         await this.detect(true);
-        if (this.canPoll) { this.setupUntil = 0; this.refresh(); }
+        // Done once nothing the setup tab works on is missing any more.
+        const open = this.setupProblems().filter((p) => ["gh", "gh_old", "gh_login", "sh", "git"].includes(p));
+        if (!open.length) this.setupUntil = 0;
+        // The list, as soon as gh and its login are there (once, not every check).
+        if (!could && this.canPoll) this.refresh();
       });
     }
     if (this.queue.length) this.drainQueue();
