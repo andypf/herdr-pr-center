@@ -3,7 +3,7 @@
 // and the counts stay in view. `pr-center.toggle` switches between the two.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Scrollbar, ScrollHandle, Textarea, TextareaState, Input, InputState } from "gpui-base";
-import { theme, settings, layout, run, nextCommand, checking, props } from "herdr";
+import { theme, settings, layout, run, nextCommand, checking, props, window as appWindow } from "herdr";
 import * as core from "./core.js";
 import { hub } from "./service.js";
 
@@ -691,6 +691,39 @@ export default class PrCenter extends View {
       .child(div().pt(2).text_size(this.s.tiny).text_color(t.dim).child(this.t.keys_note));
   }
 
+  // What keeps the panel from working (gh, its login, sh, an agent), each with how to fix it,
+  // and a button to check again after installing. Shown above the list until all is there.
+  setupCard(t) {
+    const problems = this.hub.setupProblems();
+    if (!problems.length) return null;
+    const s = this.t, p = appWindow()?.platform ?? "linux";
+    const items = {
+      gh: [s.setup_gh, s.setup_gh_hint(p)],
+      gh_login: [s.setup_gh_login, s.setup_gh_login_hint],
+      sh: [s.setup_sh, s.setup_sh_hint(p)],
+      agent: [s.setup_agent, s.setup_agent_hint],
+    };
+    const recheck = (cx) => {
+      this.rechecking = true; cx.notify();
+      cx.spawn(async (cx) => {
+        try { await this.hub.detect(true); } finally { this.rechecking = false; }
+        this.hub.refresh(); cx.notify();
+      });
+    };
+    return v_flex().id("prc-setup").flex_none().mx(8).mt(8).p(10).gap(8).rounded(8)
+      .bg(alpha(t.attention, "12")).border_1().border_color(alpha(t.attention, "55"))
+      .child(div().text_size(this.s.body).font_semibold().text_color(t.attention).child(`⚠ ${s.setup_title}`))
+      .child(div().text_size(this.s.small).text_color(t.muted).child(s.setup_intro))
+      .children(problems.map((id) => v_flex().gap(2)
+        .child(div().text_size(this.s.body).font_medium().text_color(t.foreground).child(`✗ ${items[id][0]}`))
+        .child(div().pl(14).text_size(this.s.small).text_color(t.muted).child(items[id][1]))))
+      .child(h_flex().w_full().gap(8)
+        .when(problems.includes("gh_login"), (el) => el.child(this.button(t, "prc-setup-login", s.setup_gh_login_run,
+          () => run("tab.new", { name: "gh login", argv: [this.hub.config.gh_command, "auth", "login"] }), { grow: true })))
+        .child(this.rechecking ? this.progress(t, "prc-setup-busy", s.setup_checking, t.info)
+          : this.button(t, "prc-setup-recheck", s.setup_recheck, recheck, { kind: "primary", grow: true })));
+  }
+
   openSettings(cx) {
     if (this.page === "settings") { this.page = this.prevPage ?? "list"; }
     else {
@@ -923,7 +956,8 @@ export default class PrCenter extends View {
     this.showRepo = this.repoPick.inc.length !== 1 && new Set(Object.values(this.hub.state.prs).map((e) => core.repoId(e.pr))).size > 1;
     const total = g.now.length + g.next.length + g.later.length + g.bots.length + g.done.length;
     if (!this.hub.state.lastPollAt && !total) {
-      children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.loading));
+      // While setup is missing the card above says why the list is empty.
+      if (!this.hub.setupProblems().some((p) => p === "gh" || p === "gh_login")) children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.loading));
     } else if (searching && !total) {
       children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.search_none(this.query)));
     } else {
@@ -1580,9 +1614,11 @@ export default class PrCenter extends View {
       .on_mouse_down("left", (_e, cx) => { this.handle.focus(); cx.notify(); });
     if (this.collapsed) return root.child(this.rail(t, c));
     const status = this.statusLine(t);
+    const setup = this.page === "list" ? this.setupCard(t) : null;
     return root
       .child(this.header(t, c))
       .when(Boolean(status), (el) => el.child(status))
+      .when(Boolean(setup), (el) => el.child(setup))
       .when(this.showKeys && this.page !== "settings", (el) => el.child(this.keyHelp(t)))
       .child(this.page === "detail" ? this.detail(t) : this.page === "settings" ? this.settingsPage(t) : this.list(t));
   }

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Setup check.** At start the panel checks for what it needs: the GitHub CLI (`gh`), a `gh`
+  login, `sh` for the review workers and a review agent (Claude Code, Codex or OpenCode). What is
+  missing shows as a card above the list, each with how to install it for this platform (winget,
+  brew, apt), *Run gh auth login* when only the login is missing, and *Check again*. Without `gh`
+  or a login the panel no longer polls GitHub, so no raw `spawn gh` error shows beside the card.
+
 ## 0.3.0
 
 ### New

@@ -5,6 +5,22 @@ const agoText = (ms) => { const m = Math.round(ms / 60000); return m < 60 ? `${m
 
 const en = {
   title: "PR Center",
+  // The setup card: what is missing, and how to get it (per platform where it differs).
+  setup_title: "Setup needed",
+  setup_intro: "PR Center needs a few programs on this machine:",
+  setup_gh: "GitHub CLI (gh) is not installed",
+  setup_gh_hint: (p) => (p === "windows" ? "Install it: winget install --id GitHub.cli, then restart Herdr so it finds gh on PATH."
+    : p === "macos" ? "Install it: brew install gh (or see cli.github.com)." : "Install it from cli.github.com (e.g. sudo apt install gh)."),
+  setup_gh_login: "gh is not logged into GitHub",
+  setup_gh_login_hint: "Run gh auth login (and gh auth login -h <host> for GitHub Enterprise).",
+  setup_gh_login_run: "Run gh auth login",
+  setup_sh: "No sh found (needed for background reviews)",
+  setup_sh_hint: (p) => (p === "windows" ? "Install Git for Windows (git-scm.com) and put its usr\\bin folder on PATH, then restart Herdr." : "Install a POSIX shell (sh)."),
+  setup_agent: "No review agent installed",
+  setup_agent_hint: "Install Claude Code (claude.com/claude-code), Codex or OpenCode. The list works without one; reviews need it.",
+  setup_ok: "found",
+  setup_recheck: "Check again",
+  setup_checking: "Checking…",
   // The list's lanes and why a PR is where it is (core.priorityOf's reasons).
   lane_now: (n) => `Needs you (${n})`,
   lane_now_title: "Needs you",
@@ -273,6 +289,21 @@ const en = {
 
 const de = {
   ...en,
+  setup_title: "Einrichtung nötig",
+  setup_intro: "PR Center braucht ein paar Programme auf diesem Rechner:",
+  setup_gh: "GitHub CLI (gh) ist nicht installiert",
+  setup_gh_hint: (p) => (p === "windows" ? "Installieren: winget install --id GitHub.cli, danach Herdr neu starten, damit gh im PATH gefunden wird."
+    : p === "macos" ? "Installieren: brew install gh (oder siehe cli.github.com)." : "Installieren über cli.github.com (z. B. sudo apt install gh)."),
+  setup_gh_login: "gh ist nicht bei GitHub angemeldet",
+  setup_gh_login_hint: "gh auth login ausführen (für GitHub Enterprise zusätzlich gh auth login -h <host>).",
+  setup_gh_login_run: "gh auth login ausführen",
+  setup_sh: "Kein sh gefunden (nötig für Reviews im Hintergrund)",
+  setup_sh_hint: (p) => (p === "windows" ? "Git for Windows (git-scm.com) installieren und dessen usr\\bin-Ordner in den PATH aufnehmen, danach Herdr neu starten." : "Eine POSIX-Shell (sh) installieren."),
+  setup_agent: "Kein Review-Agent installiert",
+  setup_agent_hint: "Claude Code (claude.com/claude-code), Codex oder OpenCode installieren. Die Liste geht auch ohne, Reviews brauchen einen.",
+  setup_ok: "gefunden",
+  setup_recheck: "Erneut prüfen",
+  setup_checking: "Prüfe…",
   lane_now: (n) => `Braucht dich (${n})`,
   lane_now_title: "Braucht dich",
   lane_now_empty: "✓ Gerade nichts",

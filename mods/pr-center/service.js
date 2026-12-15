@@ -62,6 +62,7 @@ class Hub {
     this.saving = Promise.resolve();
     this.agents = null; // { claude: true, codex: false, opencode: true } once checked
     this.hosts = null; // [{ host, login, ok, error }] from gh auth status
+    this.tools = null; // { gh: true, sh: true } once checked
     this.hostErrors = {}; // host -> message of its last failed search
     this.basicHosts = new Set(); // hosts that reject the rich search
     this.queue = []; // keys waiting for a review ("Review all"), started as room frees up
@@ -102,10 +103,39 @@ class Hub {
   async detect(force = false) {
     if (!force && Date.now() - this.detectedAt < DETECT_MS) return;
     this.detectedAt = Date.now();
-    const [agents, hosts] = await Promise.all([this.detectAgents(), this.detectHosts()]);
+    const [agents, tools] = await Promise.all([this.detectAgents(), this.detectTools()]);
+    const hosts = tools.gh ? await this.detectHosts() : null;
     this.agents = agents;
-    if (hosts) this.hosts = hosts;
+    this.tools = tools;
+    // A logout or uninstall must show, so the hosts follow every check (gh missing: none).
+    this.hosts = hosts;
     this.changed();
+  }
+
+  // The programs the panel cannot work without: gh for everything GitHub, sh for the review
+  // workers. Started directly, so a missing program rejects instead of hiding behind sh.
+  async detectTools() {
+    const runs = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.code === 0;
+    const [gh, sh] = await Promise.all([runs(this.config.gh_command, ["--version"]), runs("sh", ["-c", "exit 0"])]);
+    return { gh, sh };
+  }
+
+  // What keeps the panel from working, in the order to fix it: [] once everything is there.
+  // Empty until the first check finished, so nothing flashes at start.
+  setupProblems() {
+    const out = [];
+    if (!this.tools || !this.agents) return out;
+    if (!this.tools.gh) out.push("gh");
+    else if (!(this.hosts ?? []).some((h) => h.ok)) out.push("gh_login");
+    if (!this.tools.sh) out.push("sh");
+    if (!Object.values(this.agents).some(Boolean) && !this.config.agent_command?.length) out.push("agent");
+    return out;
+  }
+
+  // Polling needs gh and a login; the rest only stops reviews.
+  get canPoll() {
+    const p = this.setupProblems();
+    return !p.includes("gh") && !p.includes("gh_login");
   }
 
   async detectAgents() {
@@ -282,7 +312,12 @@ class Hub {
     try {
       await this.load();
       await this.reloadConfig();
-      if (!this.hosts) await this.detect(true);
+      if (!this.hosts || !this.tools) await this.detect(true);
+      // Without gh or a login the setup card says what to do; no cryptic poll error beside it.
+      if (!this.canPoll) {
+        if (this.state.lastError) this.setState({ ...this.state, lastError: null });
+        return;
+      }
       const hosts = core.searchHosts(this.config, this.hosts);
       const results = await Promise.all(hosts.map((host) => this.searchHost(host)));
       const failedHosts = hosts.filter((_h, i) => results[i].error);
