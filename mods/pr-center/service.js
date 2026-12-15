@@ -62,7 +62,8 @@ class Hub {
     this.saving = Promise.resolve();
     this.agents = null; // { claude: true, codex: false, opencode: true } once checked
     this.hosts = null; // [{ host, login, ok, error }] from gh auth status
-    this.tools = null; // { gh: true, sh: true } once checked
+    this.tools = null; // { gh: true, sh: true, git: true } once checked
+    this.sh = "sh"; // the sh POSIX calls and the workers run in (a full path on Windows)
     this.hostErrors = {}; // host -> message of its last failed search
     this.basicHosts = new Set(); // hosts that reject the rich search
     this.queue = []; // keys waiting for a review ("Review all"), started as room frees up
@@ -112,12 +113,36 @@ class Hub {
     this.changed();
   }
 
-  // The programs the panel cannot work without: gh for everything GitHub, sh for the review
-  // workers. Started directly, so a missing program rejects instead of hiding behind sh.
+  // The programs the panel needs: gh for everything GitHub, sh for the review workers, git for a
+  // checkout (Diff + repository). Started directly, so a missing program rejects instead of
+  // hiding behind sh. hc is not checked: Herdr itself does not run without it.
   async detectTools() {
     const runs = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.code === 0;
-    const [gh, sh] = await Promise.all([runs(this.config.gh_command, ["--version"]), runs("sh", ["-c", "exit 0"])]);
-    return { gh, sh };
+    const [gh, git, sh] = await Promise.all([runs(this.config.gh_command, ["--version"]), runs("git", ["--version"]), this.findShell()]);
+    if (sh) this.sh = sh;
+    return { gh, git, sh: Boolean(sh) };
+  }
+
+  // The sh every POSIX call goes through. macOS and Linux always have one. Native Windows has
+  // none on PATH, but Git for Windows brings one: found next to git, or where its installer
+  // puts it, and used by its full path, so nobody has to change PATH. (Under WSL, or with Git
+  // Bash on PATH, plain "sh" answers first.)
+  async findShell() {
+    if (appWindow()?.platform !== "windows") return "sh";
+    const works = async (cmd) => (await exec(cmd, ["-c", "exit 0"], { timeout: 15000 }).catch(() => null))?.code === 0;
+    const candidates = ["sh"];
+    // "C:/Program Files/Git/<mingw64|ucrt64|clang64|…>/libexec/git-core" -> "C:/Program Files/Git/bin/sh.exe"
+    const r = await exec("git", ["--exec-path"], { timeout: 15000 }).catch(() => null);
+    const root = r?.code === 0 ? /^(.*)[\\/][^\\/]+[\\/]libexec[\\/]git-core[\\/]?$/i.exec(r.stdout.trim())?.[1] : null;
+    if (root) candidates.push(`${root}/bin/sh.exe`);
+    candidates.push("C:/Program Files/Git/bin/sh.exe", "C:/Program Files (x86)/Git/bin/sh.exe", `${home()}/AppData/Local/Programs/Git/bin/sh.exe`);
+    for (const c of candidates) if (await works(c)) return c;
+    return null;
+  }
+
+  // Runs a POSIX shell snippet through that sh: "$1"… are `args`.
+  posix(script, args = [], options = undefined) {
+    return exec(this.sh, ["-c", script, "sh", ...args], options);
   }
 
   // What keeps the panel from working, in the order to fix it: [] once everything is there.
@@ -125,11 +150,21 @@ class Hub {
   setupProblems() {
     const out = [];
     if (!this.tools || !this.agents) return out;
+    const c = this.config;
     if (!this.tools.gh) out.push("gh");
     else if (!(this.hosts ?? []).some((h) => h.ok)) out.push("gh_login");
     if (!this.tools.sh) out.push("sh");
-    if (!Object.values(this.agents).some(Boolean) && !this.config.agent_command?.length) out.push("agent");
+    if (!this.tools.git && c.review_context === "repo") out.push("git");
+    // The agent that reviews is the chosen one: another one being installed does not help.
+    if (c.agent === "command") { if (!c.agent_command?.length) out.push("agent"); }
+    else if (!Object.values(this.agents).some(Boolean)) out.push("agent");
+    else if (this.agents[c.agent] === false) out.push("agent_selected");
     return out;
+  }
+
+  // The installed agent to switch to when the chosen one is missing: Claude Code first.
+  get installedAgent() {
+    return ["claude", "opencode", "codex"].find((id) => this.agents?.[id]) ?? null;
   }
 
   // Polling needs gh and a login; the rest only stops reviews.
@@ -145,7 +180,7 @@ class Hub {
       const command = this.config[a.command];
       const hit = known?.find((k) => k.key === a.id || k.run?.[0] === command);
       if (hit) { out[a.id] = Boolean(hit.installed); continue; }
-      const r = await exec("sh", ["-c", 'PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" command -v "$1"', "sh", command]).catch(() => null);
+      const r = await this.posix('PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" command -v "$1"', [command]).catch(() => null);
       out[a.id] = r?.code === 0;
     }
     return out;
@@ -162,7 +197,7 @@ class Hub {
   // alone: another window may have just started them.
   async cleanupJobs() {
     const names = await fs.readdir(this.paths.jobs).catch(async () => {
-      const r = await exec("ls", ["-1", this.paths.jobs]).catch(() => null);
+      const r = await this.posix('ls -1 "$1"', [this.paths.jobs]).catch(() => null);
       return r?.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
     });
     const used = core.referencedJobDirs(this.state);
@@ -398,7 +433,7 @@ class Hub {
   // kept on globalThis, which lives as long as the app's script runtime.
   async session() {
     if (globalThis[SESSION]) return globalThis[SESSION];
-    const r = await exec("sh", ["-c", 'echo "$PPID $(ps -o lstart= -p "$PPID")"']).catch(() => null);
+    const r = await this.posix('echo "$PPID $(ps -o lstart= -p "$PPID")"').catch(() => null);
     const id = (r?.code === 0 && r.stdout.trim()) || `runtime-${Date.now()}`;
     globalThis[SESSION] ??= id;
     return globalThis[SESSION];
@@ -611,12 +646,12 @@ class Hub {
   // back to a detached process (an `exec` would end with this copy and is capped at 10 minutes).
   async launch(dir, worker) {
     const name = `prc-${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
-    const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", dir, "--", "sh", ...worker]).catch((e) => ({ code: 1, stderr: String(e) }));
+    const r = await hc(["run", "--bg", "--json", "--no-parent", "--rm", "--name", name, "--cwd", dir, "--", this.sh, ...worker]).catch((e) => ({ code: 1, stderr: String(e) }));
     if (r.code === 0) {
       try { return JSON.parse(r.stdout).address ?? name; } catch { return name; }
     }
     console.log(`${core.MOD}: hc run failed (${lastLine(r.stderr)}), starting the worker detached`);
-    const d = await exec("sh", ["-c", 'nohup sh "$0" "$@" </dev/null >/dev/null 2>&1 &', ...worker]);
+    const d = await exec(this.sh, ["-c", 'nohup sh "$0" "$@" </dev/null >/dev/null 2>&1 &', ...worker]);
     if (d.code !== 0) throw new Error(lastLine(d.stderr) || "could not start the review worker");
     return null;
   }
@@ -686,7 +721,7 @@ class Hub {
       }
       if (age > ORPHAN_GRACE_MS) {
         const pid = (await readMaybe(`${dir}/pid`))?.trim();
-        const alive = pid && (await exec("kill", ["-0", pid]).catch(() => ({ code: 1 }))).code === 0;
+        const alive = pid && (await this.posix('kill -0 "$1"', [pid]).catch(() => ({ code: 1 }))).code === 0;
         // The worker writes `code` before it exits; check once more to close that race.
         if (!alive && !(await readMaybe(`${dir}/code`))) return this.failJob(entry.key, "review worker stopped unexpectedly");
       }
@@ -771,7 +806,7 @@ class Hub {
     if (!job) return;
     if (job.terminal) await hc(["kill", job.terminal]).catch(() => {});
     const pid = (await readMaybe(`${job.dir}/${job.pidFile ?? "pid"}`))?.trim();
-    if (pid) await exec("sh", ["-c", 'pkill -TERM -P "$1" 2>/dev/null; kill -TERM "$1" 2>/dev/null; true', "kill", pid]).catch(() => {});
+    if (pid) await this.posix('pkill -TERM -P "$1" 2>/dev/null; kill -TERM "$1" 2>/dev/null; true', [pid]).catch(() => {});
   }
 
   // The person stopped a running review: the agent goes and the PR is as it was before, with no
@@ -797,7 +832,7 @@ class Hub {
   removeDir(dir) {
     if (!core.insideDir(dir, this.paths.jobs)) return;
     delete this.diffs[dir];
-    exec("rm", ["-rf", dir]).catch(() => {});
+    this.posix('rm -rf "$1"', [dir]).catch(() => {});
   }
 
   toggleComment(key, id) {
@@ -967,7 +1002,7 @@ class Hub {
         this.answer(entry.key, { error: this.t.err_timeout });
       } else if (age > ORPHAN_GRACE_MS) {
         const pid = (await readMaybe(`${dir}/${name}.pid`))?.trim();
-        const alive = pid && (await exec("kill", ["-0", pid]).catch(() => ({ code: 1 }))).code === 0;
+        const alive = pid && (await this.posix('kill -0 "$1"', [pid]).catch(() => ({ code: 1 }))).code === 0;
         if (!alive && !(await readMaybe(`${dir}/${name}.code`))) this.answer(entry.key, { error: "the agent stopped unexpectedly" });
       }
       return;

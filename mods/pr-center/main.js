@@ -696,12 +696,16 @@ export default class PrCenter extends View {
   setupCard(t) {
     const problems = this.hub.setupProblems();
     if (!problems.length) return null;
-    const s = this.t, p = appWindow()?.platform ?? "linux";
+    const s = this.t, h = this.hub, p = appWindow()?.platform ?? "linux";
+    const label = (id) => core.PANEL_AGENTS.find((a) => a.id === id)?.label ?? id;
+    const other = h.installedAgent;
     const items = {
       gh: [s.setup_gh, s.setup_gh_hint(p)],
       gh_login: [s.setup_gh_login, s.setup_gh_login_hint],
       sh: [s.setup_sh, s.setup_sh_hint(p)],
+      git: [s.setup_git, s.setup_git_hint(p)],
       agent: [s.setup_agent, s.setup_agent_hint],
+      agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other))],
     };
     const recheck = (cx) => {
       this.rechecking = true; cx.notify();
@@ -719,7 +723,11 @@ export default class PrCenter extends View {
         .child(div().pl(14).text_size(this.s.small).text_color(t.muted).child(items[id][1]))))
       .child(h_flex().w_full().gap(8)
         .when(problems.includes("gh_login"), (el) => el.child(this.button(t, "prc-setup-login", s.setup_gh_login_run,
-          () => run("tab.new", { name: "gh login", argv: [this.hub.config.gh_command, "auth", "login"] }), { grow: true })))
+          () => run("tab.new", { name: "gh login", argv: [h.config.gh_command, "auth", "login"] }), { grow: true })))
+        .when(problems.includes("agent_selected") && Boolean(other), (el) => el.child(this.button(t, "prc-setup-agent", s.setup_use_agent(label(other)),
+          (cx) => cx.spawn(async (cx) => { await h.setConfig({ agent: other }); cx.notify(); }), { grow: true })))
+        .when(problems.includes("git"), (el) => el.child(this.button(t, "prc-setup-diff", s.context_diff,
+          (cx) => cx.spawn(async (cx) => { await h.setConfig({ review_context: "diff" }); cx.notify(); }), { grow: true })))
         .child(this.rechecking ? this.progress(t, "prc-setup-busy", s.setup_checking, t.info)
           : this.button(t, "prc-setup-recheck", s.setup_recheck, recheck, { kind: "primary", grow: true })));
   }

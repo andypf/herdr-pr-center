@@ -9,6 +9,17 @@
   missing shows as a card above the list, each with how to install it for this platform (winget,
   brew, apt), *Run gh auth login* when only the login is missing, and *Check again*. Without `gh`
   or a login the panel no longer polls GitHub, so no raw `spawn gh` error shows beside the card.
+- **The chosen agent counts.** The card also shows when the agent picked in the settings is not
+  installed, even if another one is, with *Use Claude Code* (or OpenCode) to switch; before, the
+  review failed with *Review agent not found*. With *Diff + repository* a missing `git` shows
+  too, with *Diff only* to switch.
+
+### Fixed
+
+- **Windows: reviews find `sh`.** The workers and every POSIX call (`kill`, `rm`, `ls`, `ps`)
+  go through one `sh`: on macOS and Linux plain `sh`, on Windows the first that runs of `sh` on
+  PATH (WSL, Git Bash), the one next to `git`, and Git for Windows' usual places, by full path.
+  No PATH change needed; before, `kill -0` failed there and running reviews looked dead.
 
 ## 0.3.0
 
