@@ -511,7 +511,7 @@ test("every string the view and service use exists in both languages", async () 
     for (const m of src.matchAll(/this\.t\[`badge_\$\{b\}`\]/g)) for (const b of ["new", "update", "reviewing", "approvable", "comments", "done"]) used.add(`badge_${b}`);
   }
   // `t` and `s` are also theme colors and sizes in the view; only check names that look like strings.
-  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|attention|running|finished|error|success|info|focus|mark|card|float|strong_border|accent_fg|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
+  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|warn|attention|running|finished|error|success|info|focus|mark|card|float|strong_border|accent_fg|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
   for (const key of used) {
     if (themeOrSize.test(key)) continue;
     for (const [lang, table] of Object.entries(LANGUAGES)) assert.ok(key in table, `${lang} is missing "${key}"`);
