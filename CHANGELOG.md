@@ -23,6 +23,8 @@
   every few seconds meanwhile, finds what was installed by its full path (no Herdr restart for
   PATH) and loads the list. A `gh` too old for `gh auth status --json` shows as *too old* with
   *Update gh*, not as logged out.
+- **Check setup.** Settings > Panel has *Check setup*: it checks everything again and shows the
+  checklist, which steps aside by itself when all is there.
 - **The exact system.** The onboarding says where it runs, e.g. *Windows 11 (26200) · winget ·
   AMD64* or *Ubuntu 24.04 LTS (WSL) · apt · x86_64*; on Linux the distribution's own package
   manager (from `/etc/os-release`) wins over others that happen to be there.

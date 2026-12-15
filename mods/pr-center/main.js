@@ -753,6 +753,13 @@ export default class PrCenter extends View {
     });
   }
 
+  // Settings' "Check setup": the onboarding again, over a fresh check; it steps aside by itself
+  // when all is there.
+  checkSetup(cx) {
+    this.onboard = "on"; this.page = "list"; this.armed = null; this.showKeys = false;
+    this.recheck(cx);
+  }
+
   // "Check again", or what runs instead: the setup tab being watched, a check.
   recheckButton(t) {
     const watching = Date.now() < this.hub.setupUntil;
@@ -765,7 +772,7 @@ export default class PrCenter extends View {
   // is there, "off" otherwise. Called every second; true when it changed.
   updateOnboarding() {
     const h = this.hub, before = this.onboard;
-    if (h.checked) {
+    if (h.checked && !this.rechecking) {
       const blocked = h.blockers().length > 0;
       localStorage.setItem("prc.ready", blocked ? "0" : "1");
       if (blocked) this.onboard = "on";
@@ -782,7 +789,7 @@ export default class PrCenter extends View {
     const h = this.hub, s = this.t, c = h.config, os = h.os;
     const p = new Set(h.setupProblems());
     const fixes = this.setupFixes();
-    const checked = h.checked, ready = this.onboard === "ready";
+    const checked = h.checked && !this.rechecking, ready = this.onboard === "ready";
     const label = (id) => core.PANEL_AGENTS.find((a) => a.id === id)?.label ?? id;
     const row = (id, title, state, text, problem = null) => ({ id, title, state, text, problem });
     const rows = [];
@@ -1696,6 +1703,8 @@ export default class PrCenter extends View {
       .child(group(s.group_panel))
       .child(this.settingRow(t, s.set_language, chips("set-lang", languages)))
       .child(this.settingRow(t, s.set_font, this.fontStepper(t), s.set_font_hint))
+      .child(this.settingRow(t, s.set_setup, this.rechecking ? this.progress(t, "set-setup-busy", s.setup_checking, t.info)
+        : this.button(t, "set-setup", s.set_setup_check, (cx) => this.checkSetup(cx)), s.set_setup_hint))
       .child(group(s.group_sources))
       .child(this.settingRow(t, s.set_hosts, detected.length ? this.checklist(t, "set-host", hosts) : div().text_size(this.s.text).text_color(t.muted).child(searched.join(", ")),
         [s.set_hosts_hint, ...broken.map((x) => s.set_host_broken(x.host))].join("\n")))
