@@ -4,15 +4,26 @@
 
 ### New
 
-- **Setup check.** At start the panel checks for what it needs: the GitHub CLI (`gh`), a `gh`
-  login, `sh` for the review workers and a review agent (Claude Code, Codex or OpenCode). What is
-  missing shows as a card above the list, each with how to install it for this platform (winget,
-  brew, apt), *Run gh auth login* when only the login is missing, and *Check again*. Without `gh`
-  or a login the panel no longer polls GitHub, so no raw `spawn gh` error shows beside the card.
-- **The chosen agent counts.** The card also shows when the agent picked in the settings is not
-  installed, even if another one is, with *Use Claude Code* (or OpenCode) to switch; before, the
-  review failed with *Review agent not found*. With *Diff + repository* a missing `git` shows
-  too, with *Diff only* to switch.
+- **Onboarding.** Until everything the list needs is there, the panel shows a checklist instead:
+  review agent, GitHub CLI, GitHub login, and on Windows `sh`; with *Diff + repository* also
+  `git`. Each row is checked (spinner), there (✓ with what was found), missing (✗ with how to
+  fix it on this machine and, where the panel can, a button), waiting on another row (○) or
+  optional (⚠ in yellow). A missing review agent is the only red: the panel cannot set that up
+  for you. Agent, `gh` and its login keep the list away; `sh` and `git` only stop some reviews and
+  show as a yellow card above the list. Once all is there it says *All set* and the list comes.
+  It shows at a start only when something was missing last time; otherwise the list comes at
+  once, the check runs behind it, and the onboarding returns if something goes missing later.
+- **Install gh with a click.** *Install gh and log in* opens a tab on this computer (also when a
+  remote space is shown) that installs `gh` with this machine's package manager (winget, scoop,
+  choco; brew, MacPorts; apt, dnf, yum, pacman, zypper, apk) and runs `gh auth login`; everything,
+  a sudo password too, in sight. apt, yum and zypper use GitHub's own repository, distribution
+  packages can be years old. The panel checks every few seconds meanwhile, finds the new `gh` by
+  its full path (no Herdr restart for PATH) and loads the list. A `gh` too old for
+  `gh auth status --json` shows as *too old* with *Update gh*, not as logged out.
+- **The chosen agent counts.** The onboarding also shows when the agent picked in the settings
+  is not installed, even if another one is, with *Use Claude Code* (or OpenCode) to switch;
+  before, the review failed with *Review agent not found*.
+- Without `gh` or a login the panel no longer polls GitHub, so no raw `spawn gh` error shows.
 
 ### Fixed
 

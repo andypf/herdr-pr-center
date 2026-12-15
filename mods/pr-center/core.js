@@ -165,6 +165,46 @@ export const PANEL_AGENTS = Object.freeze([
   { id: "opencode", label: "OpenCode", command: "opencode_command" },
 ]);
 
+// ---- Setup: installing what the panel needs ----
+
+// Folders package managers install into that a GUI app's PATH may lack (Homebrew, MacPorts).
+export const EXTRA_PATH = "/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/home/linuxbrew/.linuxbrew/bin";
+
+// The command that installs (or updates) a program with each package manager, as the setup
+// card shows it. bin/setup-gh.sh and bin/setup-gh.ps1 run the same for gh; apt, yum and
+// zypper add GitHub's repository there first (distribution packages of gh can be years old).
+export const INSTALL = Object.freeze({
+  gh: {
+    winget: "winget install --id GitHub.cli -e", scoop: "scoop install gh", choco: "choco install gh",
+    brew: "brew install gh", port: "sudo port install gh",
+    apt: "sudo apt install gh (GitHub's repository)", dnf: "sudo dnf install gh", yum: "sudo yum install gh (GitHub's repository)",
+    pacman: "sudo pacman -S github-cli", zypper: "sudo zypper install gh", apk: "sudo apk add github-cli",
+  },
+  gh_update: {
+    winget: "winget upgrade --id GitHub.cli -e", scoop: "scoop update gh", choco: "choco upgrade gh",
+    brew: "brew upgrade gh", port: "sudo port upgrade gh",
+    apt: "sudo apt install gh (GitHub's repository)", dnf: "sudo dnf upgrade gh", yum: "sudo yum update gh",
+    pacman: "sudo pacman -S github-cli", zypper: "sudo zypper update gh", apk: "sudo apk upgrade github-cli",
+  },
+  git: {
+    winget: "winget install --id Git.Git -e", scoop: "scoop install git", choco: "choco install git",
+    brew: "brew install git", port: "sudo port install git",
+    apt: "sudo apt install git", dnf: "sudo dnf install git", yum: "sudo yum install git",
+    pacman: "sudo pacman -S git", zypper: "sudo zypper install git", apk: "sudo apk add git",
+  },
+});
+
+// The command for `what` ("gh", "gh_update", "git") on this machine, or null without a known
+// package manager.
+export const installCommand = (what, os) => INSTALL[what]?.[os?.pm] ?? null;
+
+// "Windows · winget", "WSL · apt", "macOS": for the setup card.
+export function osLabel(os) {
+  if (!os) return "";
+  const name = os.wsl ? "WSL" : { windows: "Windows", macos: "macOS", linux: "Linux" }[os.kind] ?? os.kind;
+  return os.pm ? `${name} · ${os.pm}` : name;
+}
+
 // Model choices offered for Claude Code; null is its own default. Any model name works in
 // config.json too (claude_model, codex_model, opencode_model as "provider/model").
 export const MODELS = Object.freeze([

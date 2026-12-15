@@ -3,7 +3,7 @@
 // and the counts stay in view. `pr-center.toggle` switches between the two.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView, Scrollbar, ScrollHandle, Textarea, TextareaState, Input, InputState } from "gpui-base";
-import { theme, settings, layout, run, nextCommand, checking, props, window as appWindow } from "herdr";
+import { theme, settings, layout, run, nextCommand, checking, props, spaces, window as appWindow } from "herdr";
 import * as core from "./core.js";
 import { hub } from "./service.js";
 
@@ -13,6 +13,7 @@ const NOTICE_MS = 12000;
 const RAIL_BELOW = 140; // narrower than this, draw the rail
 const AUTOSAVE_MS = 800; // the instructions save this long after the last key
 const SAVED_MS = 2500; // how long "Saved" shows
+const READY_MS = 1500; // how long the onboarding says "All set" before the list comes
 const BODY_MAX = 20000; // characters of a PR description shown
 
 // Theme colors can carry their own alpha (#rrggbbaa); replace it rather than append.
@@ -70,6 +71,8 @@ function palette(raw) {
   t.running = pick(raw.working, raw.ansi3, raw.accent);
   t.finished = pick(raw.done, raw.accent);
   t.error = pick(raw.ansi1, raw.blocked);
+  // Setup hints that do not block (sh, git): yellow, never the red-orange of "blocked".
+  t.warn = pick(raw.ansi3, raw.working, raw.accent);
   t.success = pick(raw.ansi2, raw.done);
   t.info = pick(raw.ansi4, raw.accent);
   t.focus = pick(raw.ring, raw.accent);
@@ -118,6 +121,10 @@ export default class PrCenter extends View {
     this.width = null;
     this.seenRev = -1;
     this.lang = this.hub.config.ui_language;
+    // The onboarding shows at a start only when something was missing last time (or never
+    // checked); otherwise the list comes at once and the check runs behind it.
+    this.onboard = localStorage.getItem("prc.ready") === "1" ? "off" : "on";
+    this.readySince = 0;
     this.makeStandingField();
     this.makeSearchField();
     if (checking()) return;
@@ -134,6 +141,7 @@ export default class PrCenter extends View {
       const armedOut = this.armed && Date.now() > this.armed.until;
       if (armedOut) this.armed = null;
       let redraw = armedOut;
+      if (this.updateOnboarding()) redraw = true;
       if (this.lang !== this.hub.config.ui_language) { this.relabel(); redraw = true; }
       if (this.instrDirtyAt && Date.now() - this.instrDirtyAt > AUTOSAVE_MS) { this.saveStanding(); redraw = true; }
       if (this.instrSavedAt && Date.now() - this.instrSavedAt > SAVED_MS) { this.instrSavedAt = 0; redraw = true; }
@@ -691,45 +699,153 @@ export default class PrCenter extends View {
       .child(div().pt(2).text_size(this.s.tiny).text_color(t.dim).child(this.t.keys_note));
   }
 
-  // What keeps the panel from working (gh, its login, sh, an agent), each with how to fix it,
-  // and a button to check again after installing. Shown above the list until all is there.
-  setupCard(t) {
-    const problems = this.hub.setupProblems();
-    if (!problems.length) return null;
-    const s = this.t, h = this.hub, p = appWindow()?.platform ?? "linux";
+  // Each setup problem: what is wrong, how to fix it on this machine (its package manager's
+  // command) and, where the panel can, the button that does it ([label, onClick] or null).
+  setupFixes() {
+    const h = this.hub, s = this.t, os = h.os, kind = os?.kind ?? appWindow()?.platform ?? "linux";
+    const cmd = (what) => core.installCommand(what, os);
     const label = (id) => core.PANEL_AGENTS.find((a) => a.id === id)?.label ?? id;
     const other = h.installedAgent;
-    const items = {
-      gh: [s.setup_gh, s.setup_gh_hint(p)],
-      gh_login: [s.setup_gh_login, s.setup_gh_login_hint],
-      sh: [s.setup_sh, s.setup_sh_hint(p)],
-      git: [s.setup_git, s.setup_git_hint(p)],
-      agent: [s.setup_agent, s.setup_agent_hint],
-      agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other))],
+    // Installs and logs in, in a tab on this computer: everything (a sudo password too) in sight.
+    const setupGh = (cx) => cx.spawn(async (cx) => {
+      const argv = await h.ghSetupArgv();
+      if (!argv) return;
+      this.openLocalTab("gh setup", argv);
+      h.watchSetup();
+      cx.notify();
+    });
+    const login = () => { this.openLocalTab("gh login", [h.gh, "auth", "login"]); h.watchSetup(); };
+    const save = (patch) => (cx) => cx.spawn(async (cx) => { await h.setConfig(patch); cx.notify(); });
+    return {
+      gh: [s.setup_gh, s.setup_gh_hint(cmd("gh"), kind), os?.pm ? [s.setup_gh_install, setupGh] : null],
+      gh_old: [s.setup_gh_old, s.setup_gh_old_hint(cmd("gh_update")), os?.pm ? [s.setup_gh_update, setupGh] : null],
+      gh_login: [s.setup_gh_login, s.setup_gh_login_hint, [s.setup_gh_login_run, login]],
+      sh: [s.setup_sh, s.setup_sh_hint(cmd("git")), null],
+      git: [s.setup_git, s.setup_git_hint(cmd("git"), kind), [s.context_diff, save({ review_context: "diff" })]],
+      agent: [s.setup_agent, s.setup_agent_hint, null],
+      agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other)),
+        other ? [s.setup_use_agent(label(other)), save({ agent: other })] : null],
     };
-    const recheck = (cx) => {
-      this.rechecking = true; cx.notify();
-      cx.spawn(async (cx) => {
-        try { await this.hub.detect(true); } finally { this.rechecking = false; }
-        this.hub.refresh(); cx.notify();
-      });
+  }
+
+  recheck(cx) {
+    this.rechecking = true; cx.notify();
+    cx.spawn(async (cx) => {
+      try { await this.hub.detect(true); } finally { this.rechecking = false; }
+      this.hub.refresh(); cx.notify();
+    });
+  }
+
+  // "Check again", or what runs instead: the setup tab being watched, a check.
+  recheckButton(t) {
+    const watching = Date.now() < this.hub.setupUntil;
+    return watching || this.rechecking ? this.progress(t, "prc-setup-busy", watching ? this.t.setup_watching : this.t.setup_checking, t.info)
+      : this.button(t, "prc-setup-recheck", this.t.setup_recheck, (cx) => this.recheck(cx), { kind: "primary" });
+  }
+
+  // Whether the onboarding shows instead of the list: "on" while a blocker is missing (or, at a
+  // start after one was, until the first check says otherwise), "ready" for a moment once all
+  // is there, "off" otherwise. Called every second; true when it changed.
+  updateOnboarding() {
+    const h = this.hub, before = this.onboard;
+    if (h.checked) {
+      const blocked = h.blockers().length > 0;
+      localStorage.setItem("prc.ready", blocked ? "0" : "1");
+      if (blocked) this.onboard = "on";
+      else if (this.onboard === "on") { this.onboard = "ready"; this.readySince = Date.now(); }
+      else if (this.onboard === "ready" && Date.now() - this.readySince >= READY_MS) this.onboard = "off";
+    }
+    return this.onboard !== before;
+  }
+
+  // The onboarding: every requirement as one row, checked (spinner), there (✓), missing and
+  // only yours to fix (✗ red: the review agent), missing and fixed with a click (✗: gh, its
+  // login), waiting on another row (○), or optional (⚠: sh, git).
+  onboarding(t) {
+    const h = this.hub, s = this.t, c = h.config, os = h.os;
+    const p = new Set(h.setupProblems());
+    const fixes = this.setupFixes();
+    const checked = h.checked, ready = this.onboard === "ready";
+    const label = (id) => core.PANEL_AGENTS.find((a) => a.id === id)?.label ?? id;
+    const row = (id, title, state, text, problem = null) => ({ id, title, state, text, problem });
+    const rows = [];
+    // 1. The review agent: nothing reviews without one, and only the person can install it.
+    if (!checked) rows.push(row("agent", s.ob_agent, "checking", s.ob_checking));
+    else if (p.has("agent")) rows.push(row("agent", s.ob_agent, "red", null, "agent"));
+    else if (p.has("agent_selected")) rows.push(row("agent", s.ob_agent, "red", null, "agent_selected"));
+    else rows.push(row("agent", s.ob_agent, "ok", c.agent === "command" ? s.ob_own_command : label(c.agent)));
+    // 2. gh, new enough. 3. Its login.
+    const logins = (h.hosts ?? []).filter((x) => x.ok).map((x) => `${x.login} @ ${x.host}`).join(", ");
+    if (!checked) rows.push(row("gh", s.ob_gh, "checking", s.ob_checking), row("login", s.ob_login, "checking", s.ob_checking));
+    else if (p.has("gh")) rows.push(row("gh", s.ob_gh, "todo", null, "gh"), row("login", s.ob_login, "wait", s.ob_wait_gh));
+    else {
+      rows.push(p.has("gh_old") ? row("gh", s.ob_gh, "todo", null, "gh_old") : row("gh", s.ob_gh, "ok", h.gh === "gh" ? s.ob_installed : h.gh));
+      if (p.has("gh_old")) rows.push(row("login", s.ob_login, "wait", s.ob_wait_gh));
+      else rows.push(p.has("gh_login") ? row("login", s.ob_login, "todo", null, "gh_login") : row("login", s.ob_login, "ok", logins));
+    }
+    // 4. sh, on Windows only (macOS and Linux always have one). 5. git, for Diff + repository.
+    const kind = os?.kind ?? appWindow()?.platform;
+    if (kind === "windows") rows.push(!checked ? row("sh", s.ob_sh, "checking", s.ob_checking) : p.has("sh") ? row("sh", s.ob_sh, "warn", null, "sh") : row("sh", s.ob_sh, "ok", h.sh));
+    if (c.review_context === "repo") rows.push(!checked ? row("git", s.ob_git, "checking", s.ob_checking) : p.has("git") ? row("git", s.ob_git, "warn", null, "git") : row("git", s.ob_git, "ok", s.ob_installed));
+
+    const red = rows.some((r) => r.state === "red");
+    const [title, titleColor] = ready ? [`✓ ${s.ob_title_ready}`, t.success] : !checked ? [s.ob_title_checking, t.foreground]
+      : red ? [`⚠ ${s.ob_title_red}`, t.error] : [s.ob_title, t.foreground];
+    const mark = (r) => {
+      const box = div().flex_none().w(18).text_size(this.s.body).font_semibold();
+      if (r.state === "checking") return box.text_color(t.dim).child(svg(icon("spinner")).size(this.s.body).spin(900));
+      const [glyph, color] = { ok: ["✓", t.success], red: ["✗", t.error], todo: ["✗", t.foreground], wait: ["○", t.dim], warn: ["⚠", t.warn] }[r.state];
+      return box.text_color(color).child(glyph);
     };
-    return v_flex().id("prc-setup").flex_none().mx(8).mt(8).p(10).gap(8).rounded(8)
-      .bg(alpha(t.attention, "12")).border_1().border_color(alpha(t.attention, "55"))
-      .child(div().text_size(this.s.body).font_semibold().text_color(t.attention).child(`⚠ ${s.setup_title}`))
-      .child(div().text_size(this.s.small).text_color(t.muted).child(s.setup_intro))
-      .children(problems.map((id) => v_flex().gap(2)
-        .child(div().text_size(this.s.body).font_medium().text_color(t.foreground).child(`✗ ${items[id][0]}`))
-        .child(div().pl(14).text_size(this.s.small).text_color(t.muted).child(items[id][1]))))
-      .child(h_flex().w_full().gap(8)
-        .when(problems.includes("gh_login"), (el) => el.child(this.button(t, "prc-setup-login", s.setup_gh_login_run,
-          () => run("tab.new", { name: "gh login", argv: [h.config.gh_command, "auth", "login"] }), { grow: true })))
-        .when(problems.includes("agent_selected") && Boolean(other), (el) => el.child(this.button(t, "prc-setup-agent", s.setup_use_agent(label(other)),
-          (cx) => cx.spawn(async (cx) => { await h.setConfig({ agent: other }); cx.notify(); }), { grow: true })))
-        .when(problems.includes("git"), (el) => el.child(this.button(t, "prc-setup-diff", s.context_diff,
-          (cx) => cx.spawn(async (cx) => { await h.setConfig({ review_context: "diff" }); cx.notify(); }), { grow: true })))
-        .child(this.rechecking ? this.progress(t, "prc-setup-busy", s.setup_checking, t.info)
-          : this.button(t, "prc-setup-recheck", s.setup_recheck, recheck, { kind: "primary", grow: true })));
+    const rowView = (r) => {
+      const [, how, action] = r.problem ? fixes[r.problem] : [null, null, null];
+      const st = r.problem ? s.ob_status[r.problem] : null;
+      const text = st ? (typeof st === "function" ? st(label(c.agent)) : st) : r.text;
+      return h_flex().id(`prc-ob-${r.id}`).w_full().gap(6).items_start()
+        .child(mark(r))
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(h_flex().gap(8).items_center()
+            .child(div().flex_none().text_size(this.s.body).font_medium().text_color(r.state === "red" ? t.error : t.foreground).child(r.title))
+            .when(Boolean(text), (el) => el.child(div().min_w(0).truncate().text_size(this.s.small)
+              .text_color(r.state === "red" ? t.error : r.problem ? t.foreground : t.muted).child(text))))
+          .when(Boolean(how), (el) => el.child(div().text_size(this.s.small).text_color(t.muted).child(how)))
+          .when(r.state === "warn", (el) => el.child(div().text_size(this.s.tiny).text_color(t.dim).child(s.ob_optional)))
+          .when(Boolean(action), (el) => el.child(this.button(t, `prc-ob-fix-${r.id}`, action[0], action[1]))));
+    };
+    return v_flex().id("prc-onboarding").flex_1().min_h(0).overflow_y_scrollbar().p(12).gap(12)
+      .child(v_flex().gap(4)
+        .child(div().text_size(this.s.h1).font_semibold().text_color(titleColor).child(title))
+        .child(div().text_size(this.s.small).text_color(t.muted).child(ready ? s.ob_ready : s.ob_intro(core.osLabel(os)))))
+      .child(v_flex().p(10).gap(12).rounded(8).bg(t.card).border_1()
+        .border_color(red ? alpha(t.error, "66") : t.border)
+        .children(rows.map(rowView)))
+      .when(checked && !ready, (el) => el.child(this.recheckButton(t)));
+  }
+
+  // Above the list, once the onboarding is done: what only stops some reviews (sh, git).
+  warnCard(t) {
+    const warns = this.hub.setupProblems().filter((p) => p === "sh" || p === "git");
+    if (!warns.length) return null;
+    const fixes = this.setupFixes();
+    return v_flex().id("prc-setup-warn").flex_none().mx(8).mt(8).p(10).gap(8).rounded(8)
+      .bg(alpha(t.warn, "12")).border_1().border_color(alpha(t.warn, "55"))
+      .child(div().text_size(this.s.small).font_semibold().text_color(t.warn).child(`⚠ ${this.t.ob_warn_title}`))
+      .children(warns.map((id) => {
+        const [what, how, action] = fixes[id];
+        return v_flex().gap(4)
+          .child(div().text_size(this.s.body).font_medium().text_color(t.foreground).child(what))
+          .child(div().text_size(this.s.small).text_color(t.muted).child(how))
+          .when(Boolean(action), (el) => el.child(this.button(t, `prc-warn-${id}`, action[0], action[1])));
+      }))
+      .child(this.recheckButton(t));
+  }
+
+  // A tab on this computer, even when the shown space is on another machine: installs and logins
+  // are for the gh the panel runs, here.
+  openLocalTab(name, argv) {
+    const local = spaces().find((sp) => !sp.machine);
+    if (local) run("tab.new", { space: local.id, name, argv });
+    else run("space.new", { machine: "", name, argv });
   }
 
   openSettings(cx) {
@@ -964,8 +1080,7 @@ export default class PrCenter extends View {
     this.showRepo = this.repoPick.inc.length !== 1 && new Set(Object.values(this.hub.state.prs).map((e) => core.repoId(e.pr))).size > 1;
     const total = g.now.length + g.next.length + g.later.length + g.bots.length + g.done.length;
     if (!this.hub.state.lastPollAt && !total) {
-      // While setup is missing the card above says why the list is empty.
-      if (!this.hub.setupProblems().some((p) => p === "gh" || p === "gh_login")) children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.loading));
+      children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.loading));
     } else if (searching && !total) {
       children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.search_none(this.query)));
     } else {
@@ -1622,12 +1737,14 @@ export default class PrCenter extends View {
       .on_mouse_down("left", (_e, cx) => { this.handle.focus(); cx.notify(); });
     if (this.collapsed) return root.child(this.rail(t, c));
     const status = this.statusLine(t);
-    const setup = this.page === "list" ? this.setupCard(t) : null;
+    // The onboarding takes the list's place (the header stays: settings, help, collapse).
+    const onboarding = this.page === "list" && this.onboard !== "off";
+    const warn = this.page === "list" && !onboarding ? this.warnCard(t) : null;
     return root
       .child(this.header(t, c))
-      .when(Boolean(status), (el) => el.child(status))
-      .when(Boolean(setup), (el) => el.child(setup))
+      .when(Boolean(status) && !onboarding, (el) => el.child(status))
+      .when(Boolean(warn), (el) => el.child(warn))
       .when(this.showKeys && this.page !== "settings", (el) => el.child(this.keyHelp(t)))
-      .child(this.page === "detail" ? this.detail(t) : this.page === "settings" ? this.settingsPage(t) : this.list(t));
+      .child(onboarding ? this.onboarding(t) : this.page === "detail" ? this.detail(t) : this.page === "settings" ? this.settingsPage(t) : this.list(t));
   }
 }

@@ -14,6 +14,9 @@ const LEASE_MS = 5000;
 const JOB_CHECK_MS = 3000;
 const ORPHAN_GRACE_MS = 15000;
 const DETECT_MS = 10 * 60000; // how often installed agents and gh logins are checked again
+const SETUP_CHECK_MS = 5000; // how often while a setup tab runs
+// Setup problems that keep the list away; the rest (sh, git) are warnings.
+const BLOCKING = new Set(["agent", "agent_selected", "gh", "gh_old", "gh_login"]);
 const GH_TIMEOUT = { timeout: 30000 }; // a gh call on a dead network must not hang a button
 const MAX_BACKOFF = 16; // a rate-limited poll waits up to 16 intervals
 const CLOSED_EVERY_MS = 5 * 60000; // how often closed PRs you were part of are looked for
@@ -64,6 +67,10 @@ class Hub {
     this.hosts = null; // [{ host, login, ok, error }] from gh auth status
     this.tools = null; // { gh: true, sh: true, git: true } once checked
     this.sh = "sh"; // the sh POSIX calls and the workers run in (a full path on Windows)
+    this.gh = "gh"; // gh_command, or the full path gh was found at
+    this.ghOld = false; // gh rejects `auth status --json`
+    this.os = null; // { kind, wsl, pm } once checked
+    this.setupUntil = 0; // a setup tab runs: check often until then
     this.hostErrors = {}; // host -> message of its last failed search
     this.basicHosts = new Set(); // hosts that reject the rich search
     this.queue = []; // keys waiting for a review ("Review all"), started as room frees up
@@ -105,9 +112,11 @@ class Hub {
     if (!force && Date.now() - this.detectedAt < DETECT_MS) return;
     this.detectedAt = Date.now();
     const [agents, tools] = await Promise.all([this.detectAgents(), this.detectTools()]);
-    const hosts = tools.gh ? await this.detectHosts() : null;
+    // After the tools: telling WSL from Windows and finding the package manager need the sh.
+    const [os, hosts] = await Promise.all([this.detectOs(), tools.gh ? this.detectHosts() : null]);
     this.agents = agents;
     this.tools = tools;
+    this.os = os;
     // A logout or uninstall must show, so the hosts follow every check (gh missing: none).
     this.hosts = hosts;
     this.changed();
@@ -118,9 +127,50 @@ class Hub {
   // hiding behind sh. hc is not checked: Herdr itself does not run without it.
   async detectTools() {
     const runs = async (cmd, args) => (await exec(cmd, args, { timeout: 15000 }).catch(() => null))?.code === 0;
-    const [gh, git, sh] = await Promise.all([runs(this.config.gh_command, ["--version"]), runs("git", ["--version"]), this.findShell()]);
+    const [gh, git, sh] = await Promise.all([this.findGh(), runs("git", ["--version"]), this.findShell()]);
     if (sh) this.sh = sh;
-    return { gh, git, sh: Boolean(sh) };
+    this.gh = gh ?? this.config.gh_command;
+    return { gh: Boolean(gh), git, sh: Boolean(sh) };
+  }
+
+  // gh as configured, else where installers put it: Herdr keeps the PATH it started with, so a
+  // gh installed meanwhile (the setup tab) is found by its full path, without a restart. A
+  // gh_command of the person's own is used as it is.
+  async findGh() {
+    const works = async (cmd) => (await exec(cmd, ["--version"], { timeout: 15000 }).catch(() => null))?.code === 0;
+    const own = this.config.gh_command;
+    if (await works(own)) return own;
+    if (own !== "gh") return null;
+    const h = home();
+    const windows = ["C:/Program Files/GitHub CLI/gh.exe", `${h}/AppData/Local/Microsoft/WinGet/Links/gh.exe`, `${h}/scoop/shims/gh.exe`, "C:/ProgramData/chocolatey/bin/gh.exe"];
+    const unix = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh", "/usr/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh", `${h}/.local/bin/gh`];
+    // Windows first on Windows; under WSL the Linux places answer.
+    const candidates = appWindow()?.platform === "windows" ? [...windows, ...unix] : unix;
+    for (const c of candidates) if (await works(c)) return c;
+    return null;
+  }
+
+  // Where the panel's programs run and how to install them there: { kind, wsl, pm }.
+  // kind: "windows" | "macos" | "linux" (WSL counts as Linux: exec runs in the distro then);
+  // pm: the package manager, or null when none known is there.
+  async detectOs() {
+    const platform = appWindow()?.platform ?? "linux";
+    let kind = platform, wsl = false;
+    if (platform === "windows") {
+      const u = await this.posix("uname -s", [], { timeout: 15000 }).catch(() => null);
+      if (u?.code === 0 && /^linux/i.test(u.stdout.trim())) { kind = "linux"; wsl = true; }
+    }
+    let pm = null;
+    if (kind === "windows") {
+      for (const m of ["winget", "scoop", "choco"]) {
+        if ((await exec(m, ["--version"], { timeout: 15000 }).catch(() => null))?.code === 0) { pm = m; break; }
+      }
+    } else {
+      const wanted = kind === "macos" ? ["brew", "port"] : ["apt-get", "dnf", "yum", "pacman", "zypper", "apk", "brew"];
+      const r = await this.posix(`PATH="$PATH:${core.EXTRA_PATH}"; for m in "$@"; do command -v "$m" > /dev/null 2>&1 && { echo "$m"; exit 0; }; done; exit 1`, wanted, { timeout: 15000 }).catch(() => null);
+      pm = r?.code === 0 ? r.stdout.trim().replace(/^apt-get$/, "apt") : null;
+    }
+    return { kind, wsl, pm };
   }
 
   // The sh every POSIX call goes through. macOS and Linux always have one. Native Windows has
@@ -152,6 +202,7 @@ class Hub {
     if (!this.tools || !this.agents) return out;
     const c = this.config;
     if (!this.tools.gh) out.push("gh");
+    else if (this.ghOld) out.push("gh_old");
     else if (!(this.hosts ?? []).some((h) => h.ok)) out.push("gh_login");
     if (!this.tools.sh) out.push("sh");
     if (!this.tools.git && c.review_context === "repo") out.push("git");
@@ -167,10 +218,44 @@ class Hub {
     return ["claude", "opencode", "codex"].find((id) => this.agents?.[id]) ?? null;
   }
 
-  // Polling needs gh and a login; the rest only stops reviews.
+  // The first check has finished: setupProblems() means something from here on.
+  get checked() {
+    return Boolean(this.tools && this.agents);
+  }
+
+  // What keeps the list away (the onboarding shows instead): no agent to review with, no gh,
+  // one too old, or no login. sh and git only stop some reviews: warnings above the list.
+  blockers() {
+    return this.setupProblems().filter((p) => BLOCKING.has(p));
+  }
+
+  // Polling needs gh, new enough, and a login; the rest only stops reviews.
   get canPoll() {
     const p = this.setupProblems();
-    return !p.includes("gh") && !p.includes("gh_login");
+    return !p.includes("gh") && !p.includes("gh_old") && !p.includes("gh_login");
+  }
+
+  // The argv that installs (or updates) gh and logs it in, for a Herdr tab on this computer:
+  // the PowerShell script on Windows, the sh one elsewhere (WSL: with the script's Linux path).
+  // null when no known package manager is there.
+  async ghSetupArgv() {
+    const os = this.os;
+    if (!os?.pm) return null;
+    const bin = `${appHome()}/mods/${core.MOD}/bin`;
+    if (os.kind === "windows") return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", `${bin}/setup-gh.ps1`, "-Manager", os.pm];
+    let script = `${bin}/setup-gh.sh`;
+    if (os.wsl) {
+      const r = await this.posix('wslpath -u "$1"', [script]).catch(() => null);
+      if (r?.code === 0) script = r.stdout.trim();
+    }
+    return ["sh", script, os.pm];
+  }
+
+  // While a setup tab runs, check every few seconds (for a quarter of an hour) instead of every
+  // ten minutes, so the list comes as soon as gh is there and logged in.
+  watchSetup() {
+    this.setupUntil = Date.now() + 15 * 60000;
+    this.changed();
   }
 
   async detectAgents() {
@@ -187,8 +272,10 @@ class Hub {
   }
 
   async detectHosts() {
-    // Exits 1 when any login is broken, but still prints every host.
-    const r = await exec(this.config.gh_command, ["auth", "status", "--json", "hosts"]).catch(() => null);
+    // Exits 1 when any login is broken, but still prints every host. A gh from before
+    // `auth status --json` (old distribution packages) rejects the flag: too old, not logged out.
+    const r = await exec(this.gh, ["auth", "status", "--json", "hosts"]).catch(() => null);
+    this.ghOld = /unknown flag: --json/i.test(r?.stderr ?? "");
     const hosts = core.parseAuthStatus(r?.stdout ?? "");
     return hosts.length ? hosts : null;
   }
@@ -335,6 +422,12 @@ class Hub {
       if (Object.values(this.state.prs).some((e) => e.status === STATUS.REVIEWING || e.asking)) cx.spawn(async () => this.checkJobs());
     }
     if (now - this.detectedAt >= DETECT_MS) cx.spawn(async () => this.detect());
+    else if (now < this.setupUntil && now - this.detectedAt >= SETUP_CHECK_MS) {
+      cx.spawn(async () => {
+        await this.detect(true);
+        if (this.canPoll) { this.setupUntil = 0; this.refresh(); }
+      });
+    }
     if (this.queue.length) this.drainQueue();
   }
 
@@ -408,7 +501,7 @@ class Hub {
       const rich = !this.basicHosts.has(host);
       // Follow-ups need the rich query (whose review was on which commit): a basic host has none.
       if (!rich && base !== this.config.search_query) return { prs: [], seen: [] };
-      const r = await exec(this.config.gh_command, core.searchArgs(this.config, host, plain, rich, base), { timeout: 60000 });
+      const r = await exec(this.gh, core.searchArgs(this.config, host, plain, rich, base), { timeout: 60000 });
       if (r.code !== 0) {
         let message = lastLine(r.stderr) || `gh exited with ${r.code}`;
         try { message = JSON.parse(r.stdout).errors?.map((e) => e.message).join("; ") || message; } catch { /* not JSON */ }
@@ -459,7 +552,7 @@ class Hub {
     const since = checked ? checked - CLOSED_OVERLAP_MS : now - 24 * 3600000;
     const items = [];
     for (const host of hosts) {
-      const r = await exec(this.config.gh_command, core.closedArgs(host, since), { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+      const r = await exec(this.gh, core.closedArgs(host, since), { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
       try {
         if (r.code !== 0) throw new Error(lastLine(r.stderr) || `gh exited with ${r.code}`);
         items.push(...core.closedResults(r.stdout, this.config, host));
@@ -557,7 +650,7 @@ class Hub {
     const pr = entry.pr, host = pr.host ?? core.hostOf(pr.url);
     const me = this.laneCtx.meOf(host);
     if (!me) return null;
-    const gh = (args) => exec(this.config.gh_command, args, { timeout: 30000 });
+    const gh = (args) => exec(this.gh, args, { timeout: 30000 });
     let previous;
     try {
       const r = await gh(core.previousArgs(pr));
@@ -610,7 +703,7 @@ class Hub {
       await writeTextFile(schema, JSON.stringify(reviewSchema, null, 2), null);
       await this.agentFiles(dir, checkout);
       await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(c, template, checkout, boundary, Boolean(followup)), null);
-      const worker = [this.paths.worker, dir, entry.pr.url, c.gh_command, String(Math.round(c.max_diff_kb * 1024)), clone ?? "-", ...argv];
+      const worker = [this.paths.worker, dir, entry.pr.url, this.gh, String(Math.round(c.max_diff_kb * 1024)), clone ?? "-", ...argv];
       const terminal = await this.launch(dir, worker);
       const current = this.state.prs[key] ?? entry;
       this.patchEntry(key, {
@@ -884,7 +977,7 @@ class Hub {
     this.fetchingBody.add(key);
     if (!(key in this.bodies)) this.bodies[key] = null;
     try {
-      const r = await exec(this.config.gh_command, ["pr", "view", entry.pr.url, "--json", "body"], GH_TIMEOUT).catch(() => null);
+      const r = await exec(this.gh, ["pr", "view", entry.pr.url, "--json", "body"], GH_TIMEOUT).catch(() => null);
       try { this.bodies[key] = r?.code === 0 ? JSON.parse(r.stdout).body ?? "" : this.bodies[key] ?? ""; } catch { this.bodies[key] ??= ""; }
     } finally {
       this.fetchingBody.delete(key);
@@ -898,7 +991,7 @@ class Hub {
   async submit(key, kind) {
     const entry = this.state.prs[key];
     if (!entry?.review || this.busy[key] || !(kind in core.REVIEW_EVENTS)) return;
-    const t = this.t, gh = this.config.gh_command, review = entry.review;
+    const t = this.t, gh = this.gh, review = entry.review;
     this.busy[key] = "posting";
     this.changed();
     try {
@@ -946,7 +1039,7 @@ class Hub {
     await writeTextFile(file, JSON.stringify(payload), null);
     try {
       const host = entry.pr.host ?? core.hostOf(entry.pr.url);
-      return await exec(this.config.gh_command, ["api", "--hostname", host, "-X", "POST", `repos/${entry.pr.repo}/pulls/${entry.pr.number}/reviews`, "--input", file], GH_TIMEOUT);
+      return await exec(this.gh, ["api", "--hostname", host, "-X", "POST", `repos/${entry.pr.repo}/pulls/${entry.pr.number}/reviews`, "--input", file], GH_TIMEOUT);
     } finally {
       fs.unlink(file).catch(() => {});
     }
