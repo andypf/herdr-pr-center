@@ -5,21 +5,13 @@ for **your** review, has an AI agent (**Claude Code**, **Codex** or **OpenCode**
 the background, and lets you approve or post its comments with a click, without leaving your
 terminals.
 
-```
-┌ PR Center ② ───────────────────── ⌕ ? ⚙ » ┐
-│ ⟳ updated 1m ago · 2 accounts · all repos │
-│ (All 22) (elektra 16) (juno 6)            │
-│ Needs you (2)                             │
-│ ● fix(auth): refresh tokens before…   2d  │
-│   [Post 3 comments] @ann juno#2198 ✓ +4 −1│
-│ ● feat: show Neutron names            1h  │
-│   [Updated since your review] @bob #1601  │
-│ Up next (3)                               │
-│ ⌄ When you have time (12) Review 5 updates│
-│ › Done (1)                                │
-│ › Closed (3)                              │
-└───────────────────────────────────────────┘
-```
+<p align="center">
+  <img src="preview.png" alt="The list: what needs you first, then up next" width="420">
+  &nbsp;
+  <img src="docs/detail.png" alt="A PR's page: the agent's review, ready to post" width="420">
+</p>
+
+<p align="center"><sub>Example data.</sub></p>
 
 ## What it does
 
