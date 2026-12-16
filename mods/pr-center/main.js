@@ -184,6 +184,11 @@ export default class PrCenter extends View {
       if (this.collapsed) this.toggle();
       if (this.page !== "list") this.back(cx);
       localStorage.setItem("prc.open.closed", "1");
+    } else if (command === "mine") {
+      // Your own PRs: expand the panel and the section.
+      if (this.collapsed) this.toggle();
+      if (this.page !== "list") this.back(cx);
+      localStorage.setItem("prc.open.mine", "1");
     } else if (command === "refresh") this.hub.refresh();
     else if (command === "config") cx.spawn(async () => this.hub.openConfig());
     else if (command === "focus") this.handle.focus();
@@ -246,8 +251,11 @@ export default class PrCenter extends View {
   }
 
   // Whether a PR (or a closed one) passes the repo pills and the search's words; null: all do.
-  keeps() {
-    const { inc, exc } = this.repoPick;
+  // `picked: false` (My PRs): the repos picked do not narrow it (the pills are the repos you
+  // review in, your own PRs are often elsewhere); hidden repos and the search's words do.
+  keeps({ picked = true } = {}) {
+    const { exc } = this.repoPick;
+    const inc = picked ? this.repoPick.inc : [];
     const words = this.query.toLowerCase().split(/\s+/).filter(Boolean);
     if (!inc.length && !exc.length && !words.length) return null;
     const hay = (pr) => [pr.title, `${pr.repo}#${pr.number}`, pr.author, pr.headRefName, ...(pr.labels ?? [])].join(" ").toLowerCase();
@@ -260,7 +268,7 @@ export default class PrCenter extends View {
   // Which sections are unfolded: "later", "done" and "closed" start folded; kept across restarts.
   isOpen(section) {
     const v = localStorage.getItem(`prc.open.${section}`);
-    return v === null ? !["later", "done", "closed"].includes(section) : v === "1";
+    return v === null ? !["later", "done", "closed", "mine"].includes(section) : v === "1";
   }
 
   toggleSection(section, cx) {
@@ -1127,6 +1135,35 @@ export default class PrCenter extends View {
         .child(small(number)));
   }
 
+  // One of your own PRs: a dot and a badge for where it stands (your turn in the attention colour,
+  // approved in green, waiting muted, lying there or a draft dim); a click opens it on GitHub.
+  mineRow(t, m) {
+    const s = this.t, st = core.mineStatus(m, this.hub.config);
+    const color = st.turn ? t.attention : st.state === "approved" ? t.success : st.state === "waiting" || st.state === "no_reviewers" ? t.muted : t.dim;
+    const number = this.showRepo ? `${core.repoName(m.repo)}#${m.number}` : `#${m.number}`;
+    const since = st.state === "stale" ? m.updatedAt : m.pushedAt ?? m.createdAt;
+    // Years for what lies there that long ("11y", not "4158d").
+    const when = (iso) => { const d = (Date.now() - (Date.parse(iso) || Date.now())) / 86400000; return d >= 365 ? `${Math.floor(d / 365)}y` : core.ago(iso); };
+    const state = s.mine_state[st.state](when(since));
+    const small = (text, col = t.dim) => div().flex_none().text_size(this.s.small).text_color(col).child(text);
+    return v_flex().id(`prc-mine-${m.key}`).w_full().flex_none().px(10).py(7).gap(4).rounded(7).cursor_pointer()
+      .hover((h) => h.bg(t.hover)).tooltip(s.tip_mine[st.state]).accessibility_label(`${m.title}, ${state}, ${m.key}`)
+      .on_mouse_down("left", stop).on_click(() => this.hub.openUrl(m.url))
+      .child(h_flex().w_full().gap(7).items_center()
+        .child(div().flex_none().w(7).h(7).rounded(4).bg(st.turn ? t.attention : st.state === "approved" ? t.success : CLEAR)
+          .when(!st.turn && st.state !== "approved", (el) => el.border_1().border_color(color)))
+        .child(this.titleText(t, m.title, st.state === "draft" || st.state === "stale" ? t.muted : t.foreground, false))
+        .when(Boolean(m.updatedAt), (el) => el.child(small(when(m.updatedAt)))))
+      .child(h_flex().w_full().pl(14).gap(6).items_center()
+        .child(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold()
+          .text_color(color).bg(alpha(color, "1f")).border_1().border_color(alpha(color, "55")).child(state))
+        .when(m.openThreads > 0, (el) => el.child(small(s.mine_threads(m.openThreads), t.muted)))
+        .child(div().min_w(0).truncate().text_size(this.s.small).text_color(t.dim).child(number))
+        .child(div().flex_1())
+        .child(small(`+${m.additions ?? 0}`, alpha(t.success, "cc")))
+        .child(small(`−${m.deletions ?? 0}`, alpha(t.error, "cc"))));
+  }
+
   // A section title with its count; foldable ones get a chevron, and maybe an action on the right.
   sectionHeader(t, id, label, o = {}) {
     const el = h_flex().id(id).w_full().flex_none().px(10).pt(12).pb(5).gap(6).items_center()
@@ -1277,8 +1314,20 @@ export default class PrCenter extends View {
         children.push(this.sectionHeader(t, "prc-done", `${s.section_done} (${g.done.length})`, { open, onClick: (cx) => this.toggleSection("done", cx) }));
         if (open) rows(g.done);
       }
-      // Merged or closed PRs you wrote, reviewed or commented on, newest first; a click opens it.
       const keep = this.keeps();
+      // Your own open PRs, where you are the author: your turn first. Their own count and dot,
+      // never in the header's or the Dock's.
+      const keepMine = this.keeps({ picked: false });
+      const mine = core.mineSorted(this.hub.state.mine, this.hub.config).filter((m) => !keepMine || keepMine(m));
+      if (mine.length) {
+        const open = this.isOpen("mine") || searching;
+        const turns = mine.filter((m) => core.mineStatus(m, this.hub.config).turn).length;
+        const extra = turns ? h_flex().flex_none().gap(5).items_center().font_normal().text_color(t.attention)
+          .child(div().flex_none().w(6).h(6).rounded(3).bg(t.attention)).child(s.mine_turns(turns)) : null;
+        children.push(this.sectionHeader(t, "prc-mine", `${s.section_mine} (${mine.length})`, { open, onClick: (cx) => this.toggleSection("mine", cx), extra }));
+        if (open) children.push(...mine.map((m) => this.mineRow(t, m)));
+      }
+      // Merged or closed PRs you wrote, reviewed or commented on, newest first; a click opens it.
       const closed = Object.values(this.hub.state.closed ?? {}).filter((c) => !keep || keep(c))
         .sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
       if (closed.length) {

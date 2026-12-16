@@ -21,6 +21,7 @@ const GH_TIMEOUT = { timeout: 30000 }; // a gh call on a dead network must not h
 const MAX_BACKOFF = 16; // a rate-limited poll waits up to 16 intervals
 const LOGIN_FIX_MS = 5 * 60000; // after "Refresh login": quick polls this long
 const CLOSED_EVERY_MS = 5 * 60000; // how often closed PRs you were part of are looked for
+const MINE_EVERY_MS = 90000; // how often your own open PRs are looked at
 const CLOSED_OVERLAP_MS = 10 * 60000; // each look reaches back this far before the last one
 
 export function hub() {
@@ -564,6 +565,7 @@ class Hub {
       this.setState(state);
       if (!quiet) this.announce(events);
       await this.checkClosed(hosts.filter((h) => !failedHosts.includes(h)));
+      await this.checkMine(hosts.filter((h) => !errorHosts.includes(h)));
       if (this.config.auto_review) this.autoReview();
     } catch (e) {
       const message = String(e.message ?? e);
@@ -581,7 +583,7 @@ class Hub {
     }
   }
 
-  refresh() { this.nextPollAt = 0; this.changed(); }
+  refresh() { this.nextPollAt = 0; this.nextMineAt = 0; this.changed(); }
 
   // When the next poll runs while GitHub rate-limits: for the status line.
   get rateLimitedUntil() { return this.backoff > 1 ? this.nextPollAt : null; }
@@ -663,6 +665,35 @@ class Hub {
     for (const key of Object.keys(this.state.prs)) if (!prs[key]) this.dropJob(this.state.prs[key]);
     this.setState({ ...this.state, prs, closed, closedCheckedAt: now });
     if (checked) this.announceClosed(fresh);
+  }
+
+  // Your own open PRs, for "My PRs": replaced per host; a host that fails keeps what it had. No
+  // toasts: the section's count and dot say it.
+  async checkMine(hosts) {
+    const now = Date.now();
+    if (!this.config.mine_query.trim()) {
+      if (Object.keys(this.state.mine ?? {}).length) this.setState({ ...this.state, mine: {} });
+      return;
+    }
+    if (now < (this.nextMineAt ?? 0) || !hosts.length) return;
+    this.nextMineAt = now + MINE_EVERY_MS;
+    this.mineNoThreads ??= new Set();
+    const got = new Map();
+    for (const host of hosts) {
+      const once = async () => {
+        const threads = !this.mineNoThreads.has(host);
+        const r = await exec(this.gh, core.mineArgs(this.config, host, threads), { timeout: 60000 }).catch((e) => ({ code: 1, stderr: String(e) }));
+        let message = r.code === 0 ? null : lastLine(r.stderr) || `gh exited with ${r.code}`;
+        if (r.code !== 0) { try { message = JSON.parse(r.stdout).errors?.map((e) => e.message).join("; ") || message; } catch { /* not JSON */ } }
+        if (message && threads && core.schemaRejected(message)) { this.mineNoThreads.add(host); return once(); }
+        if (message) throw new Error(message);
+        return core.mineResults(r.stdout, this.config, host, this.laneCtx.meOf(host));
+      };
+      try { got.set(host, await once()); } catch (e) { console.log(`${core.MOD}: your PRs on ${host} not read: ${e.message ?? e}`); }
+    }
+    const mine = Object.fromEntries(Object.entries(this.state.mine ?? {}).filter(([, m]) => !got.has(m.host)));
+    for (const items of got.values()) for (const m of items) mine[m.key] = m;
+    this.setState({ ...this.state, mine });
   }
 
   // A merged or closed PR of yours always toasts; one you reviewed or commented on unless a bot

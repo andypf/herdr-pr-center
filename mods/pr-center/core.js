@@ -64,6 +64,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   followup_query: "is:pr is:open reviewed-by:@me -author:@me archived:false",
   // The same for PRs you only commented on (no review): back when commits come after your comment.
   comment_followup_query: "is:pr is:open commenter:@me -author:@me -reviewed-by:@me archived:false",
+  // Your own open PRs, for "My PRs": where each stands (changes asked, CI, conflicts, approved). "" turns it off.
+  mine_query: "is:pr is:open author:@me archived:false",
   include_drafts: false,
   max_results: 50,
   max_parallel_reviews: 2,
@@ -709,6 +711,99 @@ export function mergeClosed(closed, items, now = Date.now(), keepMs = 24 * 36000
   return { closed: next, fresh };
 }
 
+// ---- My PRs: your own open PRs and where each stands ----
+
+const MINE_FIELDS = (threads) => `
+        number title url isDraft updatedAt createdAt additions deletions reviewDecision mergeable
+        repository { nameWithOwner }
+        reviewRequests(first: 1) { totalCount }
+        latestReviews(first: 20) { nodes { state submittedAt author { __typename login } } }
+        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+        comments(last: 20) { nodes { createdAt author { __typename login } } }${threads ? `
+        reviewThreads(last: 50) { nodes { isResolved comments(last: 1) { nodes { createdAt author { __typename login } } } } }` : ""}`;
+
+// Your open PRs with what says whose turn it is. A host whose schema lacks review threads (an
+// older GitHub Enterprise) gets the query without them.
+export const mineGraphql = (threads = true) => `query($q: String!) {
+  search(query: $q, type: ISSUE, first: 30) {
+    nodes {
+      ... on PullRequest {${MINE_FIELDS(threads)}
+      }
+    }
+  }
+}`;
+
+export const mineArgs = (config, host, threads = true) =>
+  ["api", "graphql", "--hostname", host, "-f", `query=${mineGraphql(threads)}`, "-f", `q=${config.mine_query.trim()}`];
+
+// mineGraphql's answer: one item per PR, the ignored repositories left out. `othersAt`: the last
+// comment, review comment or review (not an approval) by someone else, bots not counted: what
+// "new comments" compares with your last commit.
+export function mineResults(stdout, config = DEFAULT_CONFIG, host = DEFAULT_HOST, me = null) {
+  const data = JSON.parse(stdout);
+  if (data.errors?.length) throw new Error(data.errors.map((e) => e.message).join("; "));
+  const wanted = repoMatcher(config);
+  const self = String(me ?? "").toLowerCase();
+  const other = (a) => {
+    const login = String(a?.login ?? "").toLowerCase();
+    return Boolean(login) && login !== self && a.__typename !== "Bot" && !login.endsWith("[bot]") && !config.bot_authors.includes(login);
+  };
+  const out = [];
+  for (const n of data?.data?.search?.nodes ?? []) {
+    if (!n?.number || !n.repository?.nameWithOwner || !wanted(n.repository.nameWithOwner)) continue;
+    const commit = n.commits?.nodes?.[0]?.commit;
+    const threads = n.reviewThreads?.nodes ?? [];
+    const times = [
+      ...(n.comments?.nodes ?? []).filter((c) => other(c?.author)).map((c) => c.createdAt),
+      ...(n.latestReviews?.nodes ?? []).filter((r) => other(r?.author) && r.state !== "APPROVED" && r.state !== "PENDING").map((r) => r.submittedAt),
+      ...threads.flatMap((t) => (t?.comments?.nodes ?? []).filter((c) => other(c?.author)).map((c) => c.createdAt)),
+    ].map(timeOf).filter((x) => x !== null);
+    out.push({
+      key: prKey(n.repository.nameWithOwner, n.number, host), host, repo: n.repository.nameWithOwner, number: n.number,
+      title: n.title ?? "", url: n.url, author: me ?? "", isDraft: Boolean(n.isDraft),
+      updatedAt: n.updatedAt ?? null, createdAt: n.createdAt ?? null,
+      additions: n.additions ?? 0, deletions: n.deletions ?? 0,
+      reviewDecision: n.reviewDecision ?? null, mergeable: n.mergeable ?? null,
+      ci: commit?.statusCheckRollup?.state ?? null, pushedAt: commit?.committedDate ?? null,
+      requested: n.reviewRequests?.totalCount ?? 0,
+      reviewers: (n.latestReviews?.nodes ?? []).filter((r) => other(r?.author)).length,
+      openThreads: threads.filter((t) => t && !t.isResolved).length,
+      othersAt: times.length ? new Date(Math.max(...times)).toISOString() : null,
+    });
+  }
+  return out;
+}
+
+// Where your PR stands, the first that applies, and whether it is your turn: a conflict, red CI,
+// changes asked or new comments since your last commit ask something of you; approved means you
+// can merge; else it waits for a review, or nobody is asked (in a repo of your own there may be
+// nobody to ask: no turn). Untouched for stale_after_days: it lies there, near the end.
+export const MINE_STATES = Object.freeze(["conflict", "ci_failed", "changes", "comments", "approved", "waiting", "no_reviewers", "stale", "draft"]);
+export function mineStatus(m, config = DEFAULT_CONFIG, now = Date.now()) {
+  const ci = String(m.ci ?? "").toUpperCase();
+  const pushed = timeOf(m.pushedAt) ?? 0;
+  const turn = (state) => ({ state, turn: true });
+  if (m.isDraft) return { state: "draft", turn: false };
+  if (now - (timeOf(m.updatedAt) ?? now) > config.stale_after_days * 86400000) return { state: "stale", turn: false };
+  if (m.mergeable === "CONFLICTING") return turn("conflict");
+  if (ci === "FAILURE" || ci === "ERROR") return turn("ci_failed");
+  if (m.reviewDecision === "CHANGES_REQUESTED") return turn("changes");
+  if ((timeOf(m.othersAt) ?? 0) > pushed) return turn("comments");
+  if (m.reviewDecision === "APPROVED") return { state: "approved", turn: false };
+  if (!m.requested && !m.reviewers) return { state: "no_reviewers", turn: false };
+  return { state: "waiting", turn: false };
+}
+
+// My PRs in the order to look at them: your turn first, then approved, waiting (longest first),
+// drafts last.
+export function mineSorted(mine, config = DEFAULT_CONFIG, now = Date.now()) {
+  const rank = (m) => MINE_STATES.indexOf(mineStatus(m, config, now).state);
+  const since = (m) => timeOf(m.pushedAt) ?? timeOf(m.createdAt) ?? 0;
+  return Object.values(mine ?? {}).sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
+}
+
+export const mineTurns = (mine, config = DEFAULT_CONFIG, now = Date.now()) => Object.values(mine ?? {}).filter((m) => mineStatus(m, config, now).turn).length;
+
 // The follow-up searches that are on.
 export const followupQueries = (config) => [config.followup_query, config.comment_followup_query].map((q) => q.trim()).filter(Boolean);
 
@@ -725,7 +820,7 @@ export function withFollowUps(requested, followups) {
 // ---- State machine ----
 
 export const STATE_VERSION = 1;
-export const emptyState = () => ({ version: STATE_VERSION, prs: {}, knownRepos: {}, baseline: null, lastPollAt: null, lastError: null, closed: {}, closedCheckedAt: null, costs: [] });
+export const emptyState = () => ({ version: STATE_VERSION, prs: {}, knownRepos: {}, baseline: null, lastPollAt: null, lastError: null, closed: {}, closedCheckedAt: null, costs: [], mine: {} });
 
 // ---- What the agent runs cost ----
 
@@ -789,6 +884,9 @@ export function normalizeState(raw) {
     for (const [key, c] of Object.entries(raw.closed)) if (isObject(c) && c.key === key && typeof c.url === "string") out.closed[key] = c;
   }
   if (Number.isFinite(raw.closedCheckedAt)) out.closedCheckedAt = raw.closedCheckedAt;
+  if (isObject(raw.mine)) {
+    for (const [key, m] of Object.entries(raw.mine)) if (isObject(m) && m.key === key && typeof m.url === "string") out.mine[key] = m;
+  }
   return out;
 }
 

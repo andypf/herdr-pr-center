@@ -1424,3 +1424,41 @@ test("a check without a comment reads as what was found, never as a confirmed po
   assert.deepEqual(core.checkVerdict({ ...withComment, status: "refuted" }), { label: "no_issue", attention: false });
   assert.deepEqual(core.checkVerdict({ status: "manual" }), { label: "manual", attention: false });
 });
+
+test("my PRs: where each stands, whose turn it is, in which order", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  const base = { key: "a/b#1", url: "u", updatedAt: "2026-12-15T00:00:00Z", pushedAt: "2026-12-14T00:00:00Z", requested: 1, reviewers: 0 };
+  const st = (x) => core.mineStatus({ ...base, ...x }, core.DEFAULT_CONFIG, now);
+  assert.deepEqual(st({ isDraft: true, ci: "FAILURE" }), { state: "draft", turn: false }, "a draft is a draft, whatever its CI");
+  assert.deepEqual(st({ mergeable: "CONFLICTING", ci: "FAILURE" }), { state: "conflict", turn: true });
+  assert.deepEqual(st({ ci: "ERROR" }), { state: "ci_failed", turn: true });
+  assert.deepEqual(st({ reviewDecision: "CHANGES_REQUESTED" }), { state: "changes", turn: true });
+  assert.deepEqual(st({ othersAt: "2026-12-15T00:00:00Z" }), { state: "comments", turn: true });
+  assert.deepEqual(st({ othersAt: "2026-12-13T00:00:00Z", reviewDecision: "APPROVED" }), { state: "approved", turn: false }, "comments before the last commit are answered");
+  assert.deepEqual(st({}), { state: "waiting", turn: false });
+  assert.deepEqual(st({ requested: 0 }), { state: "no_reviewers", turn: false }, "in a repo of your own nobody may be there to ask");
+  assert.deepEqual(st({ updatedAt: "2015-07-29T09:42:00Z", ci: "FAILURE" }), { state: "stale", turn: false });
+  const mine = { a: { ...base, key: "a", isDraft: true }, b: { ...base, key: "b" }, c: { ...base, key: "c", ci: "FAILURE" }, d: { ...base, key: "d", reviewDecision: "APPROVED" } };
+  assert.deepEqual(core.mineSorted(mine, core.DEFAULT_CONFIG, now).map((m) => m.key), ["c", "d", "b", "a"]);
+  assert.equal(core.mineTurns(mine, core.DEFAULT_CONFIG, now), 1);
+});
+
+test("my PRs: the search's answer, others' activity without bots, me or approvals", () => {
+  const node = {
+    number: 7, title: "T", url: "https://github.com/a/b/pull/7", isDraft: false, updatedAt: "2026-12-15T00:00:00Z", createdAt: "2026-12-01T00:00:00Z",
+    additions: 1, deletions: 2, reviewDecision: "REVIEW_REQUIRED", mergeable: "MERGEABLE", repository: { nameWithOwner: "a/b" },
+    reviewRequests: { totalCount: 2 },
+    latestReviews: { nodes: [{ state: "APPROVED", submittedAt: "2026-12-15T05:00:00Z", author: { login: "ann" } }, { state: "COMMENTED", submittedAt: "2026-12-14T03:00:00Z", author: { login: "bob" } }] },
+    commits: { nodes: [{ commit: { committedDate: "2026-12-14T00:00:00Z", statusCheckRollup: { state: "SUCCESS" } } }] },
+    comments: { nodes: [{ createdAt: "2026-12-15T09:00:00Z", author: { __typename: "Bot", login: "codecov" } }, { createdAt: "2026-12-15T10:00:00Z", author: { login: "Me" } }] },
+    reviewThreads: { nodes: [{ isResolved: false, comments: { nodes: [{ createdAt: "2026-12-14T04:00:00Z", author: { login: "bob" } }] } }, { isResolved: true, comments: { nodes: [] } }] },
+  };
+  const [m] = core.mineResults(JSON.stringify({ data: { search: { nodes: [node, null] } } }), core.DEFAULT_CONFIG, "github.com", "me");
+  assert.equal(m.key, "a/b#7");
+  assert.equal(m.othersAt, "2026-12-14T04:00:00.000Z", "bob's thread comment; not the bot, me or ann's approval");
+  assert.deepEqual([m.ci, m.requested, m.reviewers, m.openThreads], ["SUCCESS", 2, 2, 1]);
+  assert.equal(core.mineResults(JSON.stringify({ data: { search: { nodes: [node] } } }), core.normalizeConfig({ ignore_repos: ["a/b"] }), "github.com", "me").length, 0);
+  assert.match(core.mineGraphql(true), /reviewThreads/);
+  assert.doesNotMatch(core.mineGraphql(false), /reviewThreads/);
+  assert.deepEqual(core.normalizeState({ mine: { "a/b#7": m, bad: { key: "x" } } }).mine, { "a/b#7": m });
+});

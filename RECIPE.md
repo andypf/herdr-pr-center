@@ -533,6 +533,12 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   "Unclear", "Checking yourself". What still asks something of the person (open, unclear,
   confirmed, breaks) shows; the rest folds into "N checks settled without an issue ▸"
   (`openChecks`, per PR). The title: "(2 of 7 need a look)" or "(7, nothing to do)".
+- **My PRs** (`state.mine`, `Hub.checkMine`, `core.mineResults` / `mineStatus` / `mineSorted`):
+  a folded section between *Done* and *Closed*, "My PRs (6)" with "● 1 your turn" in
+  `blocked` on the right. Rows like closed ones: a 7 px dot (filled `blocked` for your turn,
+  `success` for approved, else a ring), the title, the time since the last update (years from a
+  year on); a badge for the state, "N open threads", the number, +/−. A click opens GitHub. Not
+  counted in the header or Dock, no toasts; the pills' picked repos do not narrow it.
 - The detail page's identity line has no reason pill (the header's state and the recommendation
   say it). In the list, PRs under *Needs you* that the repo pills hide show as "+N in hidden
   repos" beside the lane's title (a click clears the pills; the lane never says "nothing needs

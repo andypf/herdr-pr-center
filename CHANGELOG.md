@@ -44,6 +44,16 @@
 
 ### New
 
+- **My PRs:** your own open PRs in a folded section of their own (*PR Center: My PRs* in the
+  palette opens it), each with where it stands, the first that applies: *Merge conflict*, *CI
+  failed*, *Changes requested*, *New comments* (by someone else after your last commit; bots and
+  approvals not counted), *Approved*, *Waiting for review · 3d*, *No reviewer asked*, *Untouched*
+  (after `stale_after_days`), *Draft*; open review threads beside it. Your turn first; the
+  section's header says how many are your turn, with a dot. They count neither in the header nor
+  on the Dock, and send no toasts. The repo pills do not narrow them (your PRs are often in other
+  repos than the ones you review in); hidden repos and the search do. `mine_query` sets the
+  search, `""` turns it off. One GraphQL search per host, at most every 90 s.
+- *PR Center: Search* in the palette.
 - **Onboarding.** Until everything the list needs is there, the panel shows a checklist instead:
   review agent, GitHub CLI, GitHub login, on Windows `sh`, and `git` (for the checks' searches
   in the repository; without it reviews still run, *Go on without git* hides the card). Each row is checked (spinner), there (✓ with what was found), missing (✗ with how to
