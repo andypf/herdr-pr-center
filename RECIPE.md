@@ -500,7 +500,9 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   instructions win. macOS awk rejects newlines in `-v` values: pass lists as files.
 - **Later** (`entry.snooze = { until, oid, days }`, `Hub.snooze`, `Hub.unsnooze`): on the row of a
   PR that needs you or is next, while the pointer is on it (`on_hover`) or it has the keyboard's
-  cursor, a small bordered "🕒 Later" (`clock.svg`) after +/−; a click opens "Later: 1 day · 2
+  cursor, a small bordered "🕒 Later" (`clock.svg`) before +/− (always laid out, `invisible()`
+  otherwise, so the row neither grows nor shifts; the choices get its padding and a clear border);
+  a click opens "Later: 1 day · 2
   days · 1 week ✕" in the row itself (instead of +/−) without opening the PR. A PR put off shows
   "🕒 Show again" there. On the detail page a clock icon in the header (on `selected` while open or
   put off) opens a bar under the header (a 6 % `ansi4` tint): the hint and the same choices, or
@@ -544,7 +546,9 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   `Enter`) opens the detail page: the state's sentence (in `blocked` when it is your turn), "✓
   Ready for review" / "Pre-review: ready for others to review" or "worth fixing first", and in
   the footer only the comment review (and the pending one on GitHub). Not counted in the header or
-  Dock, no toasts, no auto review; the pills, the drafts count and the repo list leave them out.
+  Dock, no toasts, no auto review; the drafts count and the repo list leave them out. Their repos
+  get pills (counted, with the dot where it is your turn), the pills narrow the section too, and
+  "+N in hidden repos" beside its title clears them.
 - The detail page's identity line has no reason pill (the header's state and the recommendation
   say it). In the list, PRs under *Needs you* that the repo pills hide show as "+N in hidden
   repos" beside the lane's title (a click clears the pills; the lane never says "nothing needs

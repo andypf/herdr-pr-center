@@ -246,22 +246,17 @@ export default class PrCenter extends View {
   groups() {
     const g = this.hub.lanes();
     const keep = this.keeps();
-    const keepMine = this.keeps({ picked: false });
-    const mine = keepMine ? g.mine.filter((e) => keepMine(e.pr)) : g.mine;
-    if (!keep) return { ...g, mine };
+    if (!keep) return g;
     return { now: g.now.filter((e) => keep(e.pr)), next: g.next.filter((e) => keep(e.pr)), later: g.later.filter((e) => keep(e.pr)),
-      bots: g.bots.filter((e) => keep(e.pr)), done: g.done.filter((e) => keep(e.pr)), mine };
+      bots: g.bots.filter((e) => keep(e.pr)), done: g.done.filter((e) => keep(e.pr)), mine: g.mine.filter((e) => keep(e.pr)) };
   }
 
-  // The PRs asked of you (not your own): what the pills, the repo list and the drafts count know.
+  // The PRs asked of you (not your own): what the repo list and the drafts count know.
   reviewEntries() { return Object.values(this.hub.state.prs).filter((e) => !e.pr.own); }
 
   // Whether a PR (or a closed one) passes the repo pills and the search's words; null: all do.
-  // `picked: false` (My PRs): the repos picked do not narrow it (the pills are the repos you
-  // review in, your own PRs are often elsewhere); hidden repos and the search's words do.
-  keeps({ picked = true } = {}) {
-    const { exc } = this.repoPick;
-    const inc = picked ? this.repoPick.inc : [];
+  keeps() {
+    const { inc, exc } = this.repoPick;
     const words = this.query.toLowerCase().split(/\s+/).filter(Boolean);
     if (!inc.length && !exc.length && !words.length) return null;
     const hay = (pr) => [pr.title, `${pr.repo}#${pr.number}`, pr.author, pr.headRefName, ...(pr.labels ?? [])].join(" ").toLowerCase();
@@ -288,7 +283,7 @@ export default class PrCenter extends View {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem("prc.repoPick") ?? "null"); } catch { saved = null; }
     if (!saved) { const old = localStorage.getItem("prc.repoFilter"); saved = { inc: old ? [old] : [], exc: [] }; }
-    const present = new Set(this.reviewEntries().map((e) => core.repoId(e.pr)));
+    const present = new Set(Object.values(this.hub.state.prs).map((e) => core.repoId(e.pr)));
     const clean = (list) => (Array.isArray(list) ? list : []).filter((id) => present.has(id));
     return { inc: clean(saved.inc), exc: clean(saved.exc) };
   }
@@ -1055,10 +1050,12 @@ export default class PrCenter extends View {
         .when(Boolean(ci), (e) => e.child(small(ci[0], ci[1])))
         .child(div().flex_1())
         .when(menu, (e) => e.child(this.snoozeChoices(t, entry, p)))
+        // "Later" keeps its place while hidden (invisible, not absent): the row neither grows nor
+        // shifts when the pointer comes; +/− stay at the right edge.
         .when(!menu, (e) => e
+          .when(canLater, (el) => el.child(this.laterButton(t, `prc-later-${entry.key}`, entry, p).when(!later, (b) => b.invisible())))
           .child(small(`+${pr.additions ?? 0}`, alpha(t.success, "cc")))
-          .child(small(`−${pr.deletions ?? 0}`, alpha(t.error, "cc")))
-          .when(later, (el) => el.child(this.laterButton(t, `prc-later-${entry.key}`, entry, p)))))
+          .child(small(`−${pr.deletions ?? 0}`, alpha(t.error, "cc")))))
       .when(Boolean(entry.error), (e) => e.child(div().w_full().pl(14).truncate().text_size(this.s.small).text_color(t.error).child(entry.error.message)));
   }
 
@@ -1097,7 +1094,8 @@ export default class PrCenter extends View {
   snoozeChoices(t, entry) {
     const s = this.t, key = entry.key;
     const pick = (d) => () => { this.hub.snooze(key, d); this.snoozeMenu = null; };
-    return h_flex().flex_none().gap(6).items_center()
+    // The Later button's padding and (clear) border: the row keeps its height when they open.
+    return h_flex().flex_none().gap(6).items_center().py(1).border_1().border_color(CLEAR)
       .child(div().text_size(this.s.small).text_color(t.dim).child(s.snooze_label))
       .child(this.textLinks(t, [
         ...core.SNOOZE_DAYS.map((d) => [`prc-snooze-${key}-${d}`, s.snooze_days(d), pick(d)]),
@@ -1211,7 +1209,7 @@ export default class PrCenter extends View {
   // One pill per repo in the list, with its count. A click adds the repo to those shown (several
   // at once; none picked shows all), ⌥-click or right-click hides it; "All" clears the picks.
   pills(t) {
-    const all = this.reviewEntries();
+    const all = Object.values(this.hub.state.prs);
     const byRepo = new Map();
     for (const e of all) {
       const id = core.repoId(e.pr);
@@ -1222,10 +1220,11 @@ export default class PrCenter extends View {
     const short = (x) => core.repoName(x.pr.repo);
     const label = (x) => names.filter((y) => short(y) === short(x)).length > 1 ? x.pr.repo : short(x);
     const { inc, exc } = this.repoPick;
-    // A dot on the repos with PRs that need you, whatever the pills show: what filtering hides
-    // stays in sight.
+    // A dot on the repos with PRs that need you (or own PRs where it is your turn), whatever the
+    // pills show: what filtering hides stays in sight.
     const needs = new Map();
-    for (const e of this.hub.lanes().now) needs.set(core.repoId(e.pr), (needs.get(core.repoId(e.pr)) ?? 0) + 1);
+    const lanes = this.hub.lanes();
+    for (const e of [...lanes.now, ...lanes.mine.filter((x) => x.priority.turn)]) needs.set(core.repoId(e.pr), (needs.get(core.repoId(e.pr)) ?? 0) + 1);
     const pill = (id, text, n, state) => {
       const on = state === "on", off = state === "off";
       const waiting = id ? needs.get(id) ?? 0 : 0;
@@ -1333,11 +1332,16 @@ export default class PrCenter extends View {
       // Your own open PRs, where you are the author: your turn first. Their own count and dot,
       // never in the header's or the Dock's.
       const mine = g.mine;
-      if (mine.length) {
+      // Like "Needs you": own PRs the pills hide are named, with a way to show all repos.
+      const hiddenMine = searching ? 0 : this.hub.lanes().mine.length - mine.length;
+      if (mine.length || hiddenMine) {
         const open = this.isOpen("mine") || searching;
         const turns = mine.filter((e) => e.priority.turn).length;
-        const extra = turns ? h_flex().flex_none().gap(5).items_center().font_normal().text_color(t.attention)
-          .child(div().flex_none().w(6).h(6).rounded(3).bg(t.attention)).child(s.mine_turns(turns)) : null;
+        const extra = turns || hiddenMine ? h_flex().flex_none().gap(8).items_center()
+          .when(turns > 0, (el) => el.child(h_flex().flex_none().gap(5).items_center().font_normal().text_color(t.attention)
+            .child(div().flex_none().w(6).h(6).rounded(3).bg(t.attention)).child(s.mine_turns(turns))))
+          .when(hiddenMine > 0, (el) => el.child(this.textButton(t, "prc-mine-hidden", s.now_hidden(hiddenMine), (cx) => this.pickRepo(null, cx),
+            { compact: true, tooltip: s.mine_hidden_hint }))) : null;
         children.push(this.sectionHeader(t, "prc-mine", `${s.section_mine} (${mine.length})`, { open, onClick: (cx) => this.toggleSection("mine", cx), extra }));
         if (open) mine.forEach((e) => { this.rowIndex.push(children.length); children.push(this.mineRow(t, e, i++)); });
       }

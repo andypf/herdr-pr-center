@@ -557,7 +557,9 @@ class Hub {
       await this.checkMine(hosts.filter((h) => !errorHosts.includes(h)));
       const asked = core.withFollowUps(results.flatMap((r) => r.prs ?? []), followups);
       const keys = new Set(asked.map((pr) => pr.key));
-      const prs = [...asked, ...Object.values(this.state.mine ?? {}).filter((m) => hosts.includes(m.host) && !keys.has(m.key))];
+      // The repo rules apply at once, not only from the next search of your PRs.
+      const wanted = core.repoMatcher(this.config);
+      const prs = [...asked, ...Object.values(this.state.mine ?? {}).filter((m) => hosts.includes(m.host) && !keys.has(m.key) && wanted(m.repo))];
       const seen = results.flatMap((r) => r.seen ?? r.prs ?? []);
       // Drafts the search found, shown or not: the list's Drafts switch says how many.
       this.draftCount = seen.filter((pr) => pr.isDraft).length;

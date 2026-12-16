@@ -55,9 +55,10 @@
   same review (diff, free searches, checks after consent, cost limit) before you ask others. Its
   comments can be posted as a comment review; approve and request changes are not offered
   (GitHub refuses them on your own PR). The recommendation reads *ready for others to review* or
-  *worth fixing first*. The repo pills do not narrow them (your PRs are often in other
-  repos than the ones you review in); hidden repos and the search do. `mine_query` sets the
-  search, `""` turns it off. One GraphQL search per host, at most every 90 s.
+  *worth fixing first*. Your PRs' repos get pills too, with the dot where it is your turn; the
+  pills narrow *My PRs* like every section, and "+N in hidden repos" beside it says what they
+  hide. `mine_query` sets the search, `""` turns it off. One GraphQL search per host, at most
+  every 90 s; ignored repos apply at once.
 - *PR Center: Search* in the palette.
 - **Onboarding.** Until everything the list needs is there, the panel shows a checklist instead:
   review agent, GitHub CLI, GitHub login, on Windows `sh`, and `git` (for the checks' searches
@@ -140,6 +141,8 @@
   (the folder watcher and the timer) and count a finished review twice; they run one at a time
   now. A review whose answer could not be read, and a question that failed or could not be read,
   were not counted at all; they are now, when the agent ran.
+- **A row no longer grows when the pointer comes:** *🕒 Later* keeps its place while hidden
+  (left of +/−), and its choices have its height.
 - **Windows: reviews find `sh`.** The workers and every POSIX call (`kill`, `rm`, `ls`, `ps`)
   go through one `sh`: on macOS and Linux plain `sh`, on Windows the first that runs of `sh` on
   PATH (WSL, Git Bash), the one next to `git`, and Git for Windows' usual places, by full path.
