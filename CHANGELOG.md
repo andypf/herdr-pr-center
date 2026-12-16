@@ -121,6 +121,10 @@
 
 ### Fixed
 
+- **Every agent run counts once in the cost log.** Two checks of the running jobs could overlap
+  (the folder watcher and the timer) and count a finished review twice; they run one at a time
+  now. A review whose answer could not be read, and a question that failed or could not be read,
+  were not counted at all; they are now, when the agent ran.
 - **Windows: reviews find `sh`.** The workers and every POSIX call (`kill`, `rm`, `ls`, `ps`)
   go through one `sh`: on macOS and Linux plain `sh`, on Windows the first that runs of `sh` on
   PATH (WSL, Git Bash), the one next to `git`, and Git for Windows' usual places, by full path.

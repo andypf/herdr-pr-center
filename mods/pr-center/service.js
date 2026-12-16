@@ -941,7 +941,20 @@ class Hub {
     }
   }
 
+  // One check of the running jobs at a time: a second (the folder watcher and the timer can both
+  // ask while one awaits) would read the same finished job and count its cost twice. A call while
+  // one runs makes it go round once more instead.
   async checkJobs() {
+    if (this.checkingJobs) { this.jobsAgain = true; return; }
+    this.checkingJobs = true;
+    try {
+      do { this.jobsAgain = false; await this.checkJobsOnce(); } while (this.jobsAgain);
+    } finally {
+      this.checkingJobs = false;
+    }
+  }
+
+  async checkJobsOnce() {
     for (const entry of Object.values(this.state.prs)) {
       if (entry.asking) {
         try { await this.checkAsk(entry); }
@@ -1001,14 +1014,15 @@ class Hub {
     }
     const text = await readMaybe(`${dir}/agent.out`);
     let review, envelope = null;
+    // The agent ran: what it cost counts, whether or not its answer can be read.
+    const reviewCost = core.agentCost(text);
+    this.spend("review", reviewCost, entry.key);
     try {
       review = core.parseAgentOutput(text ?? "");
       try { envelope = JSON.parse(text); } catch { /* plain text answer */ }
     } catch (e) {
       return this.failJob(entry.key, `${this.t.err_parse(agent)}: ${e.message}`);
     }
-    const reviewCost = core.agentCost(text);
-    this.spend("review", reviewCost, entry.key);
     const diff = await readMaybe(`${dir}/diff.patch`);
     // A suggested comment on a point an open thread already raises is marked and not ticked.
     const threads = await this.threadsIn(dir);
@@ -1435,13 +1449,18 @@ class Hub {
       return;
     }
     const out = await readMaybe(`${dir}/${name}.out`);
+    // Once per run that got as far as the agent (it wrote something): answered, stopped or not
+    // readable, it may have cost.
+    const asked = core.agentCost(out ?? "");
     if (Number(code.trim()) !== 0) {
       const why = core.agentFailure(out ?? "");
+      if (why || out?.trim()) this.spend("question", asked ?? why?.cost ?? null, entry.key);
       const failure = this.failureText(entry.asking.agent, why);
-      if (failure) { this.spend("question", why.cost ?? null, entry.key); return this.answer(entry.key, { error: failure, kind: why.kind }); }
+      if (failure) return this.answer(entry.key, { error: failure, kind: why.kind });
       const err = lastLine(await readMaybe(`${dir}/${name}.err`)) || lastLine(out);
       return this.answer(entry.key, { error: `${entry.asking.agent} exited with ${code.trim()}${err ? `: ${err}` : ""}` });
     }
+    this.spend("question", asked, entry.key);
     let reply;
     try { reply = core.parseChatOutput(out ?? ""); } catch (e) { return this.answer(entry.key, { error: String(e.message ?? e) }); }
     // New and reworded comments go into the review's suggestions, anchored against the diff.
@@ -1455,8 +1474,6 @@ class Hub {
         changes = { added: merged.added, updated: merged.updated };
       }
     }
-    const asked = core.agentCost(out ?? "");
-    this.spend("question", asked, entry.key);
     this.answer(entry.key, { text: reply.answer || "…", cost: asked, changes });
   }
 

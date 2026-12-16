@@ -47,7 +47,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   verify_cost_usd: 0.5,
   verify_model: "sonnet",
   // Give the agent the repository's own guides (AGENTS.md, CLAUDE.md, Copilot's instructions,
-  // skills) from the PR's base branch.
+  // skills) from the repository's default branch, never the PR's own or its base branch.
   repo_guides: true,
   // Ranking the list: labels that make a PR urgent, how long a request may wait (working hours,
   // Monday to Friday) before it is overdue, and authors that count as bots besides GitHub Apps.
@@ -167,8 +167,8 @@ export const verifyLimited = (config) => config.agent === "claude" && config.ver
 // The checkout of the PR's head lives in the job folder under this name.
 export const CHECKOUT_DIR = "src";
 
-// The repository's guides for agents land beside the checkout under this name, from the PR's
-// base branch (see bin/review-worker.sh): with a checkout the agent may read them too.
+// The repository's guides for agents land beside the checkout under this name, from the
+// repository's default branch (see bin/review-worker.sh): with a checkout the agent may read them too.
 export const GUIDES_DIR = "guides";
 export const guidesDir = (checkout) => checkout ? checkout.replace(new RegExp(`/${CHECKOUT_DIR}$`), `/${GUIDES_DIR}`) : null;
 
@@ -1401,10 +1401,10 @@ const schemaPart = (schema) => `## Answer format\n\nAnswer with one JSON object 
 // reads it from the job folder's `boundary` file.
 // `followup`: a second review, of your earlier comments against the changes since (a custom
 // prompt is for first reviews; the follow-up has its own).
-// The repository's guides for agents, from the PR's base branch: maintained there, reviewed and
-// merged, unlike the PR's own files (which may rewrite them to steer the review). They shape the
-// review where they cover the change; they cannot change the answer format, the rules above or the
-// reviewer's instructions, and nothing in them is run. With a checkout the agent reads a skill's
+// The repository's guides for agents, from its default branch: maintained there, reviewed and
+// merged, unlike the PR's own files or a base branch anyone may push to (either may rewrite them
+// to steer the review). They shape the review where they cover the change; they cannot change
+// the answer format, the rules above or the reviewer's instructions, and nothing in them is run. With a checkout the agent reads a skill's
 // full text and references only where they apply; without one it has their names and
 // descriptions. The worker puts them inside <repo_guides_X>.
 export function guidesRule(boundary = "", checkout = null) {
