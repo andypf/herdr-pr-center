@@ -553,13 +553,17 @@ class Hub {
       this.backoff = limited ? Math.min(MAX_BACKOFF, this.backoff * 2) : 1;
       const followups = later.flatMap((r, i) => core.followUps(r.prs ?? [], this.laneCtx.meOf(hosts[i])));
       // Your own open PRs (My PRs), looked at less often: they join as entries of their own lane,
-      // so they open like any PR and can be reviewed, out of every count.
+      // so they open like any PR and can be reviewed, out of every count. Only their own search
+      // knows them, so between two (at most MINE_EVERY_MS, at once on Refresh) they show as last
+      // seen: the section, its dot and the pills' dots may be that much behind GitHub.
       await this.checkMine(hosts.filter((h) => !errorHosts.includes(h)));
       const asked = core.withFollowUps(results.flatMap((r) => r.prs ?? []), followups);
       const keys = new Set(asked.map((pr) => pr.key));
       // The repo rules apply at once, not only from the next search of your PRs.
       const wanted = core.repoMatcher(this.config);
-      const prs = [...asked, ...Object.values(this.state.mine ?? {}).filter((m) => hosts.includes(m.host) && !keys.has(m.key) && wanted(m.repo))];
+      // Always marked own: an entry kept from an older version (or a host whose search failed)
+      // never joins the PRs asked of you.
+      const prs = [...asked, ...Object.values(this.state.mine ?? {}).filter((m) => hosts.includes(m.host) && !keys.has(m.key) && wanted(m.repo)).map((m) => ({ ...m, own: true }))];
       const seen = results.flatMap((r) => r.seen ?? r.prs ?? []);
       // Drafts the search found, shown or not: the list's Drafts switch says how many.
       this.draftCount = seen.filter((pr) => pr.isDraft).length;

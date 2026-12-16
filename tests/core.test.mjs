@@ -1489,3 +1489,11 @@ test("my PRs: the search's answer, others' activity without bots, me or approval
   assert.doesNotMatch(core.mineGraphql(false), /reviewThreads/);
   assert.deepEqual(core.normalizeState({ mine: { "a/b#7": m, bad: { key: "x" } } }).mine, { "a/b#7": m });
 });
+
+test("my PRs: an entry saved by an older version, with only key and url, reads without failing", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  const bare = { key: "a/b#1", url: "https://github.com/a/b/pull/1" };
+  assert.deepEqual(core.mineStatus(bare, core.DEFAULT_CONFIG, now), { state: "no_reviewers", turn: false });
+  const p = core.priorityOf({ key: bare.key, pr: { ...bare, own: true } }, { now });
+  assert.deepEqual([p.lane, p.detail, p.turn, p.waited], ["mine", "no_reviewers", false, 0]);
+});

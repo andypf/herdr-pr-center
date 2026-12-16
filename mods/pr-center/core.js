@@ -773,7 +773,11 @@ export function mineStatus(m, config = DEFAULT_CONFIG, now = Date.now()) {
   const pushed = timeOf(m.pushedAt) ?? 0;
   const turn = (state) => ({ state, turn: true });
   if (m.isDraft) return { state: "draft", turn: false };
+  // Before conflicts and CI on purpose: a PR left for months nearly always conflicts or fails by
+  // now, and every forgotten one would read as your turn. Anything happening on it (a commit, a
+  // comment) moves updatedAt and brings its real state back.
   if (now - (timeOf(m.updatedAt) ?? now) > config.stale_after_days * 86400000) return { state: "stale", turn: false };
+  // Fields an older saved entry may lack read as absent (no CI, nobody asked) until its next search.
   if (m.mergeable === "CONFLICTING") return turn("conflict");
   if (ci === "FAILURE" || ci === "ERROR") return turn("ci_failed");
   if (m.reviewDecision === "CHANGES_REQUESTED") return turn("changes");
