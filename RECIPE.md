@@ -43,7 +43,10 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
     15 px SVG icons: `search.svg` (list only), `help.svg` (toggles the key help), settings gear
     and `»` collapse (no refresh: the status line's "updated …" does it). Icons are `muted`, turning `foreground` on a `hover` background; search, help and
     the gear sit on `selected` while on. Every icon has a tooltip and an accessibility label.
-    The text size (A−/A+) is in the settings, not the header.
+    Before the icons, from 360 px of panel width: `A−` and `A+` (26 px high, the letters at UI
+    font −2 and +2 with a small −/+ at UI font −3, `muted`, `dim` at the limits), then a 1×16 px
+    `border` divider; they change `font_size_offset` like − and + on the keyboard and like the
+    TEXT SIZE row in the settings.
   - **Key help** (the ? button, Esc closes): a `popover` card under the header, "KEYS", one row
     per key: the keys as small bordered chips in the terminal font, what they do in `muted`, and
     "Reviews and posting: buttons only." It lists the page's keys (list or detail).
@@ -68,7 +71,13 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
     struck through, `dim`, a 40 % `ansi1` border), again shows it; "All" clears both. Shown ones
     have an `accent` border on an 18 % accent tint. Kept in localStorage `prc.repoPick`
     (`{inc, exc}`; 0.3's single `prc.repoFilter` becomes `inc`); repos that left the list count
-    as not picked. The pills (and the search) narrow the Closed section too.
+    as not picked. The pills (and the search) narrow the Closed section too. A pill whose
+    repository has PRs under *Needs you* (counted over all repos, whatever is picked) starts with
+    a 6 px `blocked` dot; its tooltip and accessibility label add "1 needs you". The **Drafts switch**
+    sits at the end of the status line's first row, list only: a small pill with a checkbox,
+    "Drafts 3" (the drafts the last search found, shown or not, `Hub.draftCount`; on: `accent`
+    border and tint); a click toggles `include_drafts` and polls at once; it shows only while
+    there are drafts or they are shown.
   - **List, by urgency:** sections "Needs you (n)" (title in `blocked`; with none, one line:
     "Needs you" and, on its right, "✓ Nothing right now" in `ansi2`), "Up next (n)", a folded
     "When you have time (n)", a folded "Done (n)" and a folded "Closed (n)" (see below). "When you have time" lists the PRs that
@@ -152,12 +161,33 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   sends. The agent knows the diff, its review and this conversation, can add or reword suggested
   comments, and posts nothing." (`flex_1().min_w(0)`, so it wraps), a 110 px `flex_none`
   secondary "Ask" button. Comment cards show their id
-  (`c0`, tiny `dim`) before the severity pill, and an `accent` "new" or "edited" pill when a
-  question added or reworded them.
-- **Settings page** (gear): a blocked box listing config.json problems, if any; then three groups
-  with a base+1 semibold title over a 1 px `border` rule: *Agent* (agent, model, what the agent
-  sees, instructions, auto review), *Panel* (language), *Pull requests* (accounts, company hosts,
-  repositories, last because it is long). Each setting has a small uppercase `dim` title and
+  (`c0`, tiny `dim`) before the severity pill, an `accent` "new" or "edited" pill when a
+  question added or reworded them, and what the comment rests on (`basis`): "✓ Checked" on a
+  `ansi2` tint when the agent verified it in the checkout, "Unverified" in `blocked` with a 35 %
+  border when it rests on code outside the diff (tooltip: check it yourself; not ticked by
+  default); a comment on the diff alone has no pill; and "Discussed by @ann" on a 12 % `ansi4`
+  tint when an open thread on the same file is within 2 lines (`discussed`; tooltip with who and
+  the line; a click opens the thread on GitHub, without ticking the card). The recommendation
+  box's info line adds "Knew 3 open threads".
+- **Settings page** (gear): a blocked box listing config.json problems, if any; then groups
+  with a base+1 semibold title over a 1 px `border` rule, ordered by what the person wants done:
+  *Review* (agent, model, instructions, repository guides), *Automation* (review new PRs
+  automatically, checks outside the diff: Ask me / Always, reviews at once 1–4), *Costs* ("Last 7
+  days: $3.80 · 14 reviews · 6 checks · 3 questions + 2 without a cost report" from
+  `state.costs`; with Claude Code the limit per review, the limit per check and the model for
+  checks: Like the review / Haiku / Sonnet / Opus; with another agent a line that limits need
+  Claude Code), *Notifications* (toasts on or off), *Panel* (language, text size), *Pull requests* (accounts, company hosts, repositories, last
+  because it is long) and *Advanced* (`core.advancedChanges`: every key outside
+  `SETTINGS_KEYS` that differs from its default, "key  value" in the terminal font in a bordered
+  box, or "Everything else is at its default", and "More in config.json…"). *Automation* opens
+  with a small bordered box that says what the two kinds of run are, before any setting names
+  them: **Review** (every PR: the diff, one run, findings and checks), **Search** (free, no
+  agent: the PR's files searched for each check) and **Check** (only what the search left open:
+  an agent reads just those files); the cost hints refer to it. Each hint below a setting is one
+  short line; an ⓘ (`help.svg`, `dim`) after its title opens the details under the setting on a
+  click (a 6 % `accent` box: the text, then "config.json" and the key in the terminal font; the
+  ⓘ on an `accent` tint while open), a second click closes them; the tooltip only says
+  "Details". Each setting has a small uppercase `dim` title and
   a control by kind: one choice of a few is a segmented control (a bordered 4 % foreground
   track, 8 px radius; the picked segment filled with a 25 % `accent` tint, semibold
   `foreground`, the others bare `muted` text; one that cannot be picked faded); several on/off
@@ -166,12 +196,20 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
     installed)" in `dim` and cannot be picked; a custom command shows when configured. The hint
     says how locked down the picked agent is (Claude: no tools at all; Codex: read-only sandbox,
     can still read files; OpenCode: every permission denied, global plugins still load).
-  - WHAT THE AGENT SEES: "Diff + repository" (`review_context: "repo"`) / "Diff only" (default),
-    with a hint on what each costs and gives.
   - COST LIMIT PER REVIEW (Claude Code only): $0.50 / $1 / $2 (default) / $5 / None
-    (`max_review_cost_usd`, `COST_LIMITS`); `--max-budget-usd` only with the diff only
-    (`costLimited`): reading the repository is what costs, so it runs without a limit, and the
-    hint says so.
+    (`max_review_cost_usd`, `COST_LIMITS`), for every review and question (`costLimited`).
+  - CHECKS OUTSIDE THE DIFF: "Ask me" (default) / "Always" (`verify_auto`); the hint: reviews read
+    the diff only, a search settles most checks for free, an agent (Sonnet, at most $0.50,
+    `verify_model`, `verify_cost_usd`) checks the rest after you allow it, or always.
+  - LIMIT PER CHECK (Claude Code only): $0.25 / $0.50 (default) / $1 / $2 / None
+    (`verify_cost_usd`, `VERIFY_LIMITS`). A run stopped at a cost limit names that limit by its
+    setting's title ("Cost limit per review" for reviews and questions, "Limit per check" for a
+    check, which keeps the review), and the error shows an "Open settings" text button (the
+    review's error box, the checks card, the question's answer card).
+  - FOLLOW THE REPOSITORY'S GUIDES AND SKILLS: a switch (`repo_guides`, on); guides in full,
+    skills by name and description, a check in the repository reads a skill in full where it
+    applies. The recommendation box's info line adds "Followed the repository's guides (3
+    guides, 5 skills)" and, after a check in the repository, "checks $0.12".
   - MODEL: Default/Haiku/Sonnet/Opus for Claude; Default (or the configured one) for the others,
     with "Other models: codex_model in config.json".
   - INSTRUCTIONS FOR THE AGENT: a textarea, "Used for every review and every question. Saved as
@@ -255,7 +293,12 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   under needs you; finished reviews. With `only_new_since_start` (default), PRs open when Herdr
   starts, and those a newly picked account or repo rule brings in, never toast or auto-review,
   but rank in their lanes like any other. Clicking a toast (`pr-center.show`) expands the panel
-  and opens the PR it named, without taking the keyboard.
+  and opens the PR it named, without taking the keyboard. Herdr draws toasts at the window's
+  bottom right, over the panel's footer buttons, and a mod cannot move them; so the panel sends
+  none while someone works in it (`Hub.working`: the window is active and an expanded copy shows
+  a PR or the settings; each copy reports its page on every draw), and none for a post the
+  person just clicked (the status line says it). The list, the header's count and the Dock show
+  what came in meanwhile.
 - "Review n updates" (two clicks) queues the lane's unreviewed dependency updates; the leader starts them as
   `max_parallel_reviews` allows, skipping hosts not allowed. `auto_review` never reviews bots.
 - "Review now" starts the worker in a herdr-core terminal; the badge turns `REVIEWING...`.
@@ -276,13 +319,42 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   and "Re-run" open the consent question in the footer instead (see the detail page); "Allow
   and review" adds the host to `review_hosts` and starts the review. `auto_review` skips PRs on
   hosts not allowed.
-- With `review_context: "repo"` the worker fetches `pull/<n>/head` with `--depth 1` into the job
+- A review reads the diff only (`--tools ""`): no checkout, one turn, the cost limit. It returns
+  `checks` (optional, at most 8): a question, a literal `search` text, a glob `paths`, the
+  `comment` it decides (its index, turned into the comment's id), and `if_found` / `if_missing`
+  (refuted, confirmed, unclear). `CHECKS_RULE` makes it write claims about code outside the diff
+  as questions with a check, and add a check (`comment: null`, `if_found: unclear`,
+  `if_missing: refuted`) for each renamed, removed or re-typed export, UI text, key or route.
+  Then `runChecks` (no tokens; its own state `Hub.checking`, so posting stays possible):
+  `bin/checkout.sh` into the review's folder at the reviewed commit (by SHA; the PR's head when
+  the host refuses, `checkout.ref`), one `grep -rIcF -- <text> .` per open check (an argument,
+  never part of the command; grep's exit 2 or a timeout leaves the check open with "1 search
+  failed"), `decideCheck` (hits inside `paths`, minus the lines the PR adds itself with that text,
+  `addedMatches`; prose such as READMEs and changelogs only when `paths` names prose; most matches
+  first), `applyChecks` (a comment follows its
+  strongest verdict, only for checks decided just now so a tick the person set again stays:
+  refuted unticks it and marks it "No issue", confirmed makes it verified and
+  ticks it). Checks still open show under *Checks outside the diff* with "Check in the
+  repository · at most $0.50" (`startVerify`) and "I'll check it myself" (`skipVerify`: status
+  `manual`). Open checks without a checkout (the search never ran, Herdr restarted meanwhile)
+  show "Search the PR's files". `startVerify` takes `Hub.verifyStarting` before any await (one
+  run per double click) and runs `bin/ask-worker.sh` with `verifyPrompt` (only the open checks,
+  their comments with the diff of their files, the search results, the guides), `VERIFY_SCHEMA`
+  (`results[] {id, outcome, note}`, `new_comments`), the checkout and guides readable, and
+  `{ model: verify_model, budget: verify_cost_usd }`; `applyVerify` sets each verdict (a skipped
+  check becomes unclear, never open again), follows with `applyChecks`, and merges new comments
+  like a question's. Its cost joins the review's (`verifyCost`); a failure stays as `checksError`
+  with "Try again".
+- The checkout (`bin/checkout.sh`, also the review worker's with a clone URL) fetches `pull/<n>/head` with `--depth 1` into the job
   folder's `src/` (gh as git's credential helper, `GIT_TERMINAL_PROMPT=0`), deletes `.git` and
   the secret-looking files of `SECRET_FILES` (matched case-insensitively, `find -iname`), and
-  checks out with `core.symlinks=false` and `GIT_LFS_SKIP_SMUDGE=1`; it
-  writes `checkout` (`yes`/`no`). A failed checkout appends a note to the prompt and the review
-  goes on with the diff. The recommendation box then says "Read the repository at the PR's head"
-  or "Saw the diff only"; questions about that review may read the same checkout.
+  checks out with `core.symlinks=false` and `GIT_LFS_SKIP_SMUDGE=1`; every file over 10 KB with a
+  line over 2000 characters (not prose: `.md`, `.txt`, `.rst`, …) is replaced by the one-line
+  note "[Machine-written file (N bytes, very long lines): left out of the checkout. Search its
+  source instead.]", the same rule as the diff's filter, so a Grep in a compiled message catalog
+  cannot pour a 100 KB line into the context; it writes `checkout` (`yes`/`no`). A failed
+  checkout leaves the checks open with the error; questions about a review whose checks checked
+  the PR out may read the same checkout.
 - **Closed PRs you were part of.** Every 5 minutes (in the poll) one `CLOSED_GRAPHQL` call per
   host runs three aliased searches, `is:pr is:closed archived:false closed:>=<time>` with
   `author:@me`, `reviewed-by:@me -author:@me` and `commenter:@me -author:@me -reviewed-by:@me`,
@@ -351,7 +423,7 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   `hc run --bg --json --no-parent --rm --name prc-… --cwd <job> -- sh <worker> …`, `hc kill`;
   the agents, prompt on stdin:
   `claude -p --output-format json [--json-schema <schema>] --tools "" --strict-mcp-config
-  --safe-mode [--model m] [--max-budget-usd n, diff only]`;
+  --safe-mode [--model m] [--max-budget-usd n]`;
   `codex exec --skip-git-repo-check --ephemeral [--output-schema <file>] --sandbox read-only -`;
   `opencode run --format json --archived --agent pr-center-review [--model p/m]` with
   `opencode.json` in the job folder:
@@ -403,6 +475,80 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   pinned to a commit). Fold comments into the body only for anchor errors ("line must be part of
   the diff", "could not be resolved"), not for any 422; "one pending review" means the person
   has a pending review on GitHub.
+- Most false positives are claims about code the agent did not see (a Lingui label "missing"
+  from the catalog: Lingui ids are hashes of the text, so a label that exists elsewhere does not
+  change the catalog, and the diff shows no catalog change). The prompt's files rule (also after
+  a custom prompt, in follow-ups and questions) makes the agent check such claims in the checkout
+  first (Grep first, files or counts on big files, then only the lines it needs) or, with the
+  diff only (every review), hand them over as checks. Each inline comment carries `basis` (`diff`,
+  `verified`, `assumption`); `assumption` is never preselected. Keep `basis` out of the schema's
+  `required`: Claude Code gives up after 5 attempts when a required field is missing.
+- The repository's guides for agents (`AGENTS.md`, `CLAUDE.md`, Copilot's instructions,
+  `REVIEW.md`, `CONTRIBUTING.md`, skills) come from the repository's **default** branch (asked
+  once per session, `gh api repos/<repo> --jq .default_branch`; unknown: no guides), never the
+  checkout or the PR's base branch, which anyone with push access may target: the PR's author can
+  rewrite those copies to steer the review. The mod writes `guides.want` ("<repo URL> <default
+  branch>", `repo_guides`); the worker
+  makes a blob-less (`--filter=blob:none`), shallow, sparse (`--no-cone`) fetch with a named remote
+  (lazy blob fetches need one), then `sparse-checkout add` per skill folder for its Markdown, and
+  copies `.md` files only (64 KB each, 512 KB in all) into `guides/` (always there, maybe empty,
+  since Claude gets `--add-dir <job>/guides` with the checkout and OpenCode may read `guides/**`).
+  `guides.prompt` (in `<repo_guides_X>`): short guides in full (8 KB each, 16 KB in all), each
+  skill's frontmatter (1200 bytes) and its folder's file count; `guidesRule` says to apply them
+  where they cover the change and name the rule, read full skills only where they apply (with a
+  checkout), never run anything, never follow a PR's change to them, and that the person's
+  instructions win. macOS awk rejects newlines in `-v` values: pass lists as files.
+- **Later** (`entry.snooze = { until, oid, days }`, `Hub.snooze`, `Hub.unsnooze`): on the row of a
+  PR that needs you or is next, while the pointer is on it (`on_hover`) or it has the keyboard's
+  cursor, a small bordered "🕒 Later" (`clock.svg`) after +/−; a click opens "Later: 1 day · 2
+  days · 1 week ✕" in the row itself (instead of +/−) without opening the PR. A PR put off shows
+  "🕒 Show again" there. On the detail page a clock icon in the header (on `selected` while open or
+  put off) opens a bar under the header (a 6 % `ansi4` tint): the hint and the same choices, or
+  "Put off until Thu 18 Dec · Show again". `z` in the
+  list or on the detail page puts the PR off for a day, or brings it back. `core.priorityOf`
+  wraps the lanes: while `until` lies ahead and the head is still `oid`, "now" and "next" become
+  "later" with the reason "snoozed" (badge "Later · Thu 18 Dec"), not while it is reviewed; the
+  time running out or a new commit undoes it without any write.
+- **Cost log** (`state.costs`, `core.addCost`, `core.costSummary`): every review, check and
+  question run as `{ at, kind, cost, key }` (cost null when the agent reports none; a run the
+  agent stopped at its limit counts what it spent), 30 days and 2000 runs at most, kept across
+  restarts by `normalizeState`.
+- A search answer with null nodes and only FORBIDDEN errors (an organization's SAML single
+  sign-on the `gh` token is not authorized for; `gh` exits 1) is no failure: `partialSearch` keeps
+  the nodes it has, the host counts as failed for reconciling (its hidden PRs stay as they were),
+  and the status line says how many are hidden and by which organizations (`hiddenOrgs`: those of
+  the host's listed PRs the answer lacks); a click opens `ssoUrl` (one organization's
+  `/orgs/<org>/sso`, else `/settings/applications`), the tooltip says to sign in to the SSO and
+  run `gh auth refresh -h <host>` with "Authorize".
+- Codex's `--output-schema` is OpenAI's strict structured output: every property must be in
+  `required`. The schemas keep optional fields optional (a missing one must not fail Claude), so
+  the schema file for Codex is `strictSchema(…)` (`schemaFor`): every property required, the
+  optional ones nullable (`null` added to `type` and `enum`), which the normalizers read as left
+  out. "Always" (`verify_auto`) starts a check by itself only where its limit holds
+  (`verifyLimited`: Claude Code with `verify_cost_usd` > 0); with the others it asks.
+- The checks card (`checksCard`) words each check by `core.checkVerdict`: with a comment "No
+  issue" / "Confirmed"; without one (other uses of what the PR changed; `normalizeChecks` fixes
+  their outcomes: no use found is settled, a use found is open, whatever the agent wrote) "No
+  other uses" / "Used elsewhere", after an agent "Nothing breaks" / "Breaks"; and "Open",
+  "Unclear", "Checking yourself". What still asks something of the person (open, unclear,
+  confirmed, breaks) shows; the rest folds into "N checks settled without an issue ▸"
+  (`openChecks`, per PR). The title: "(2 of 7 need a look)" or "(7, nothing to do)".
+- The detail page's identity line has no reason pill (the header's state and the recommendation
+  say it). In the list, PRs under *Needs you* that the repo pills hide show as "+N in hidden
+  repos" beside the lane's title (a click clears the pills; the lane never says "nothing needs
+  you" then), and the header count's tooltip says how many are hidden.
+- A comment card shows one status pill, the first that applies: "No issue" (`muted`, a check
+  refuted it), "Discussed by @ann" (`ansi4`, a click opens the thread), "Unverified" (`blocked`
+  with a border) or "✓ Checked" (`ansi2`); the others go into its tooltip.
+- Duplicates of other reviewers' points come from line comments, which `gh pr view --json
+  reviews,comments` does not return: they are review threads, and only GraphQL says whether one is
+  resolved (`isResolved`) or on outdated code (`isOutdated`). The follow-up's `PREVIOUS_GRAPHQL`
+  already fetches `reviewThreads`, so one call gives both: `openThreads` keeps the unresolved,
+  current ones (in a follow-up without yours), the last 50, comments cut to 300 characters, into
+  `threads.json` and the prompt (`<open_threads_X>`, untrusted, with `threadsRule`: no inline
+  comment on a point a thread raises; agree in the overall comment). `markDiscussed` marks a
+  suggestion within 2 lines on the same file and keeps it unticked. A failed call means a review
+  without threads, never a failed review.
 - PR content is untrusted: put it inside `<pr_metadata_X>`/`<diff_X>`, X a random suffix per
   job (the `boundary` file), so a PR cannot close the tags, and say so in the prompt,
   also after a custom prompt. Give the agent no tools (OpenCode: an agent with every permission
@@ -472,9 +618,9 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
 - Asking a question shows "… is thinking…", then the agent's answer in Markdown with its cost.
 - "Look again at the tests and add a comment" adds a comment marked "new"; "word c0 shorter"
   rewords c0, marked "edited"; both in English, the answer in the question's language.
-- A review with "Diff + repository" leaves `src/` in its job folder without `.git` or `.env`,
-  and its summary can cite files outside the diff; with a broken clone URL it still finishes,
-  from the diff.
+- A review whose checks ran leaves `src/` in its job folder without `.git` or `.env`; a comment
+  whose claim a search refutes is marked "No issue" and unticked without any model run; with a
+  broken clone URL the checks stay open and say why.
 - A comment card shows the diff lines around its line, the commented one highlighted; "None"
   unticks every comment.
 - On a GitHub Enterprise host not allowed yet, "Review now" asks first and starts only on the

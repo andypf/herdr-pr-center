@@ -14,7 +14,11 @@ the rest is for config.json only. Changes apply on the next poll (click *updated
 | `claude_model` / `codex_model` / `opencode_model` | `null` | The model; `null` uses the agent's default. OpenCode takes `"provider/model"` |
 | `review_instructions` | `"Write all review comments (summary, overall comment and inline comments) in English."` | Your instructions for the agent |
 | `review_language` / `ui_language` | `English` / `en` | Language of the review's text (`{{language}}` in prompts), and of the panel (`en`, `de`) |
-| `review_context` | `diff` | `diff`: the diff only; `repo`: diff and a read-only checkout of the PR's head (no cost limit) |
+| `review_context` | `diff` | No longer used: every review reads the diff only and hands what it needs from the rest of the repository over as checks |
+| `verify_auto` | `false` | Checks outside the diff that a search cannot settle: `false` asks first (*Check in the repository* / *I'll check it myself*), `true` starts the check at once |
+| `verify_cost_usd` | `0.5` | Cost limit of a check in the repository (Claude Code, `--max-budget-usd`; *Limit per check* in the settings); `0` for none |
+| `verify_model` | `sonnet` | The model of a check in the repository (Claude Code); `""` for the review's (Settings > Costs) |
+| `repo_guides` | `true` | Give the agent the repository's guides for agents from its default branch: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.github/instructions/*.md`, `REVIEW.md`, `CONTRIBUTING.md` and skills (`SKILL.md` with the Markdown in its folder). Short guides go in full, skills by name and description (16 KB each part); a check in the repository reads a skill's full text where it applies |
 | `auto_review` | `false` | Start reviews by itself for new and updated PRs |
 | `only_new_since_start` | `true` | PRs open when Herdr starts do not toast and are not reviewed automatically (they still rank like any other) |
 | `urgent_labels` | `["security", "hotfix", "urgent", "critical", "blocker", "release-blocker", "p0", "p1"]` | Labels that put a PR under *Needs you* (a bot's: first in *Up next*) |
@@ -25,17 +29,17 @@ the rest is for config.json only. Changes apply on the next poll (click *updated
 | `search_query` | `is:pr is:open review-requested:@me archived:false` | The base GitHub search |
 | `followup_query` | `is:pr is:open reviewed-by:@me -author:@me archived:false` | The PRs you reviewed, which come back when commits land after your review; `""` turns it off |
 | `comment_followup_query` | `is:pr is:open commenter:@me -author:@me -reviewed-by:@me archived:false` | The same for PRs you only commented on: back when commits land after your last comment; `""` turns it off |
-| `include_drafts` | `false` | Show draft PRs |
+| `include_drafts` | `false` | Show draft PRs (the list's *Drafts* switch) |
 | `max_results` | `50` | PRs per poll and host (1 to 100) |
-| `max_parallel_reviews` | `2` | Concurrent automatic reviews |
+| `max_parallel_reviews` | `2` | Concurrent automatic reviews (Settings > Automation) |
 | `review_timeout_minutes` | `15` | A review or question running longer is stopped |
-| `max_review_cost_usd` | `2` | Cost limit per Claude run on the diff only (`--max-budget-usd`); `0` for none. Not applied with `review_context: "repo"` |
+| `max_review_cost_usd` | `2` | Cost limit per Claude review or question (`--max-budget-usd`); `0` for none |
 | `max_diff_kb` | `400` | Larger diffs are truncated (the agent is told). Lock files and generated files (`*.gen.ts`, `*.min.js`, snapshots, compiled message catalogs, code with lines over 2000 characters) do not count: the agent sees a one-line note instead of their hunks |
 | `review_prompt_file` | `null` | Your own prompt for first reviews: absolute, `~/…`, or relative to the data folder. Without it, `data/pr-center/prompt.md` is used if it exists, else the built-in prompt. Follow-ups use their own |
 | `comment_severity_prefix` | `true` | Prefix posted comments with `**Major:**` etc. |
 | `preselect_nits` | `false` | Tick `nit` comments by default |
 | `done_retention_hours` | `24` | How long `DONE` PRs and closed PRs stay listed |
-| `notifications` / `dock_badge` | `true` / `true` | Toasts; the count on the Dock icon (macOS) |
+| `notifications` / `dock_badge` | `true` / `true` | Toasts (Settings > Notifications); the count on the Dock icon (macOS) |
 | `font_size_offset` | `0` | Panel text size relative to Herdr's UI font, −4 to +10 (A−/A+) |
 | `expanded_width` / `collapsed_width` | `560` / `46` | Panel widths in px; a width you drag is remembered until you change `expanded_width` |
 | `gh_command` / `claude_command` / `codex_command` / `opencode_command` | `gh` / … | Programs to run (name or absolute path) |

@@ -2,11 +2,51 @@
 
 ## Unreleased
 
+### Changed
+
+- **The settings, ordered by what you want done:** *Review*, *Automation*, *Costs*,
+  *Notifications*, *Panel*, *Pull requests*, *Advanced*. New on the page: reviews at once, the
+  model for checks, toasts on or off, and what the last 7 days cost. Each hint is
+  one line; a click on the ⓘ opens the details and the `config.json` key under the setting.
+  *Automation* starts with what a review, a search and a check are. *Advanced* lists what
+  `config.json` changes beyond the page.
+
+- **A− and A+ are back in the header** (beside the icons; hidden below 360 px of panel width);
+  *Settings > Panel* still shows the size.
+
+- **Toasts stay out of the way.** Herdr shows toasts at the bottom right, over the panel's
+  buttons. The panel sends none while you work in it (a PR or the settings open, the window
+  active) and none for a post you just clicked; the list, the header's count and the Dock still
+  show what came in.
+
+- **One way to review: the diff first, the repository only where needed.** *What the agent sees*
+  is gone. Every review reads the diff only (one turn, the cost limit applies) and hands every
+  point about code outside it over as a **check**: a question, a literal text to search for and
+  what a match or none means. Every renamed, removed or re-typed export, UI text, key or route
+  gets a check for its other uses too. Then:
+  1. **For free**, the panel checks the PR's files out (`bin/checkout.sh`, seconds) and runs the
+     searches (`grep -rIcF`). A Lingui label that is in `messages.po` already: the comment is
+     **No issue** and unticked, no model asked (aurora-dashboard: checkout in 5 s, 17 MB, each
+     search under 2 s).
+  2. **Only after you allow it**, an agent checks what a search could not settle: *Check in the
+     repository · at most $0.50* or *I'll check it myself*. It runs with its own model
+     (`verify_model`, Sonnet) and limit (`verify_cost_usd`), sees only the open checks, their
+     comments and the diff of their files (not the whole diff every turn), may read the checkout
+     and the guides, and answers each check (refuted, confirmed, unclear) with evidence; what it
+     finds beyond becomes a new comment. *Checks outside the diff: Always* (`verify_auto`) starts
+     it by itself.
+  With Claude Code every run has a cost limit (unless you set one to *None*); Codex, OpenCode and
+  a custom command have none, so *Always* asks with them. `review_context` is no longer read.
+- **A run stopped at its cost limit says which limit and offers the settings.** A review or
+  question names *Cost limit per review*, a check in the repository *Limit per check* (its own
+  limit, now in the settings: $0.25, $0.50, $1, $2, none) and keeps the review; each comes with
+  *Open settings*. Before, a check at its limit named the review's limit.
+
 ### New
 
 - **Onboarding.** Until everything the list needs is there, the panel shows a checklist instead:
-  review agent, GitHub CLI, GitHub login, and on Windows `sh`; with *Diff + repository* also
-  `git`. Each row is checked (spinner), there (✓ with what was found), missing (✗ with how to
+  review agent, GitHub CLI, GitHub login, on Windows `sh`, and `git` (for the checks' searches
+  in the repository; without it reviews still run, *Go on without git* hides the card). Each row is checked (spinner), there (✓ with what was found), missing (✗ with how to
   fix it on this machine and, where the panel can, a button), waiting on another row (○) or
   optional (⚠ in yellow). A missing review agent is the only red: the panel cannot set that up
   for you. Agent, `gh` and its login keep the list away; `sh` and `git` only stop some reviews and
@@ -32,6 +72,52 @@
   is not installed, even if another one is, with *Use Claude Code* (or OpenCode) to switch;
   before, the review failed with *Review agent not found*.
 - Without `gh` or a login the panel no longer polls GitHub, so no raw `spawn gh` error shows.
+- **Drafts in the list:** a *Drafts* switch at the end of the status line ("updated …"), with how
+  many the search found, shows or hides them.
+- **Put a PR off:** *🕒 Later* on the row of a PR that needs you or is next (it shows under the
+  pointer), or the clock in the detail page's header, then *1 day · 2 days · 1 week* (or `z` for a
+  day). It waits under *When you have time*, out of the counts, until then or until new
+  commits come; *Show again* brings it back sooner.
+- **What it cost:** every review, check and question is logged (30 days); the settings show the
+  last 7 days.
+
+- **The repository's own guides and skills.** Every review (and question) gets the repository's
+  guides for agents: `AGENTS.md` and `CLAUDE.md` (anywhere), Copilot's instructions, `REVIEW.md`,
+  `CONTRIBUTING.md` and skills (`SKILL.md` with the Markdown in its folder), **from the
+  repository's default branch**, never the PR's own files or a base branch anyone may push to,
+  either of which could rewrite them to steer the review (a PR that changes a guide gets that
+  change reviewed, not followed). A blob-less, sparse fetch brings just these files
+  (aurora-dashboard: 3 guides and 5 skills, 136 KB, in 6 s). Short guides go into the prompt in
+  full (8 KB each, 16 KB in all), skills with their name and description (16 KB in all, then
+  "+N more"; 12.7 KB for aurora); a check in the repository reads a skill's full text and
+  references only where it applies, and names the rule it applies. Markdown
+  only, nothing is run; your instructions still win. A switch in the settings
+  (*Follow the repository's guides and skills*, `repo_guides`, on by default); the review's info
+  line says what it followed.
+
+- **No more repeats of open threads.** Every review now knows the PR's open review threads (by
+  colleagues, Copilot's reviewer, or you outside a follow-up: unresolved, on current code, the
+  last 50, each comment cut to 300 characters; a few KB) and is told not to raise their points
+  again, only to agree briefly in the overall comment. They come from the GraphQL query the
+  follow-up review made already, so no extra call; resolved threads do not count, so a point
+  that is broken again can still be raised. Questions about a review know them too.
+- **Already discussed:** a suggested comment within 2 lines of an open thread on the same file is
+  marked *Discussed by @ann* (a click opens the thread) and not ticked, also when the agent
+  ignored the rule. The review's info line says how many open threads it knew.
+
+- **Check before you claim.** False positives came from claims about code the agent never saw
+  (a label "missing" from the Lingui catalog that was in it already). A review may only ask such
+  a point, as a check (see *Changed*); a check in the repository has to search before it
+  decides (Grep for the string, symbol or key, then read only the lines it needs).
+- **Every suggested comment says what it rests on:** *✓ Checked* (verified in the checkout) or
+  *Unverified* (rests on code outside the diff). Unverified comments are never ticked by
+  default, so a guess does not go out by accident. The field is asked for, not required: an
+  agent that leaves it out does not fail the review.
+- **Machine-written files leave the checkout.** A file over 10 KB with a line over 2000
+  characters (a compiled message catalog such as Lingui's `messages.ts`, a bundle) becomes a
+  one-line note, as it already did in the diff: a search in it would have put the whole line into
+  the agent's context. Its source (the `.po` catalog, the code) stays searchable; prose keeps
+  its long lines.
 
 ### Fixed
 
@@ -39,6 +125,48 @@
   go through one `sh`: on macOS and Linux plain `sh`, on Windows the first that runs of `sh` on
   PATH (WSL, Git Bash), the one next to `git`, and Git for Windows' usual places, by full path.
   No PATH change needed; before, `kill -0` failed there and running reviews looked dead.
+- **A check without a comment no longer says "Confirmed" for good news.** "Any remaining
+  references to the removed component?" found nowhere read as a confirmed problem, in the
+  warning colour, because the agent had worded what no match means. Such a check now reads as
+  what was found: *No other uses*, or (after a check in the repository) *Nothing breaks* /
+  *Breaks*; the panel decides what a use means, also for reviews made before.
+- **The checks card stays short:** only what still asks something of you shows; checks settled
+  without an issue fold into one line ("7 checks settled without an issue ▸").
+- **One state on the detail page:** the reason pill beside the PR's name is gone; the header and
+  the recommendation box say it, the reason in words below.
+- **A dot on the repo pills with PRs that need you**, whether the pills show them or not; the
+  pill's tooltip says how many.
+- **PRs that need you in repos the pills hide** are named where you look: "Needs you (1)" with
+  "+1 in hidden repos" (a click shows all repos), never "nothing needs you" while something does;
+  the header count's tooltip says so too.
+
+- **PRs hidden by an organization's single sign-on no longer stop the whole account.** When the
+  `gh` login is not authorized for an organization's SAML SSO, GitHub returns those PRs as
+  FORBIDDEN and `gh` fails; the panel threw the whole answer away, so not even the other PRs of
+  that account updated. Now it uses the rest, keeps the hidden ones as they were, and the status
+  line names the organizations (from the PRs listed before that the answer lacks): "github.com: 20
+  PRs hidden by single sign-on (SAP-cloud-infrastructure, cloudoperators): click to grant it". The
+  click opens the organization's SSO page (several: the authorized apps); the tooltip has both
+  steps, SSO sign-in and `gh auth refresh -h github.com` with "Authorize".
+
+- A search that fails or times out leaves its check open instead of reading as "found nowhere"
+  (which could refute a real finding).
+- A search does not count the lines the PR adds itself (a label the PR puts into the catalog is
+  no proof it was there), nor READMEs and changelogs unless the check asks for them; the agent is
+  told to aim `paths` at the file it means (`**/de/messages.po`).
+- A later verdict no longer undoes a tick you set again; only the checks decided just now change
+  their comments.
+- Checks see the commit the review saw (fetched by its SHA; the PR's head only when the host
+  refuses).
+- A double click starts one check in the repository, not two; searching no longer blocks posting
+  or a new review; after a restart in the middle, *Search the PR's files* starts it again; an
+  answer without a single verdict is an error to retry, not "Unclear" for every check.
+- Codex gets strict schemas (every property required, the optional ones nullable), which its
+  `--output-schema` needs.
+- One status pill per comment (*No issue*, *Discussed by @ann*, *Unverified* or *✓ Checked*, in that
+  order), the rest in its tooltip; "No issue" in both the checks card and on the comment, in
+  muted colour; the German texts say *abgewählt* for unticked.
+
 
 ## 0.3.0
 
