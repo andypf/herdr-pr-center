@@ -511,7 +511,7 @@ test("every string the view and service use exists in both languages", async () 
     for (const m of src.matchAll(/this\.t\[`badge_\$\{b\}`\]/g)) for (const b of ["new", "update", "reviewing", "approvable", "comments", "done"]) used.add(`badge_${b}`);
   }
   // `t` and `s` are also theme colors and sizes in the view; only check names that look like strings.
-  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|attention|running|finished|error|success|info|focus|mark|card|float|strong_border|accent_fg|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
+  const themeOrSize = /^(ansi\d+|accent|accent_foreground|background|blocked|border|chrome|dim|done|foreground|hover|input|muted|popover|raised|selected|solid|solid_foreground|surface|working|warn|attention|running|finished|error|success|info|focus|mark|card|float|strong_border|accent_fg|h1|title|body|text|small|tiny|micro|bg|opacity|text_color|border_color|polling|stop_propagation)$/;
   for (const key of used) {
     if (themeOrSize.test(key)) continue;
     for (const [lang, table] of Object.entries(LANGUAGES)) assert.ok(key in table, `${lang} is missing "${key}"`);
@@ -1047,4 +1047,43 @@ test("closed PRs you wrote, reviewed or commented on: one query, one item each, 
   const loaded = core.normalizeState({ ...core.emptyState(), closed: first.closed, closedCheckedAt: now });
   assert.equal(Object.keys(loaded.closed).length, 4);
   assert.equal(loaded.closedCheckedAt, now);
+});
+
+test("distroPm: the distribution's own package manager from ID and ID_LIKE", () => {
+  assert.equal(core.distroPm("ubuntu debian"), "apt");
+  assert.equal(core.distroPm("rocky rhel centos fedora"), "dnf");
+  assert.equal(core.distroPm("opensuse-tumbleweed opensuse suse"), "zypper");
+  assert.equal(core.distroPm("Manjaro arch"), "pacman");
+  assert.equal(core.distroPm("alpine"), "apk");
+  // An ID not in the table falls through to ID_LIKE.
+  assert.equal(core.distroPm("tuxedo ubuntu debian"), "apt");
+  assert.equal(core.distroPm("nixos"), null);
+  assert.equal(core.distroPm(""), null);
+  assert.equal(core.distroPm(undefined), null);
+  // Whole words only: "archer" is not Arch.
+  assert.equal(core.distroPm("archer"), null);
+});
+
+test("installCommand: per package manager, null without one", () => {
+  assert.equal(core.installCommand("gh", { pm: "winget" }), "winget install --id GitHub.cli -e");
+  assert.equal(core.installCommand("git", { pm: "apt" }), "sudo apt install git");
+  assert.equal(core.installCommand("gh_update", { pm: "brew" }), "brew upgrade gh");
+  assert.equal(core.installCommand("gh", { pm: null }), null);
+  assert.equal(core.installCommand("gh", null), null);
+  assert.equal(core.installCommand("nope", { pm: "apt" }), null);
+  // Every item has a command for every package manager detectOs can report.
+  for (const what of ["gh", "gh_update", "git"]) {
+    for (const pm of ["winget", "scoop", "choco", "brew", "port", "apt", "dnf", "yum", "pacman", "zypper", "apk"]) {
+      assert.ok(core.installCommand(what, { pm }), `${what} with ${pm}`);
+    }
+  }
+});
+
+test("osLabel: name, package manager and architecture; WSL marked", () => {
+  assert.equal(core.osLabel({ kind: "windows", name: "Windows 11 (26200)", pm: "winget", arch: "AMD64" }), "Windows 11 (26200) · winget · AMD64");
+  assert.equal(core.osLabel({ kind: "linux", wsl: true, name: "Ubuntu 24.04.2 LTS", pm: "apt", arch: "x86_64" }), "Ubuntu 24.04.2 LTS (WSL) · apt · x86_64");
+  assert.equal(core.osLabel({ kind: "macos", name: "macOS 15.2", pm: null, arch: "arm64" }), "macOS 15.2 · arm64");
+  assert.equal(core.osLabel({ kind: "linux", pm: "apk" }), "Linux · apk");
+  assert.equal(core.osLabel({ kind: "linux", wsl: true }), "WSL");
+  assert.equal(core.osLabel(null), "");
 });

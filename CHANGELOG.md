@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Onboarding.** Until everything the list needs is there, the panel shows a checklist instead:
+  review agent, GitHub CLI, GitHub login, and on Windows `sh`; with *Diff + repository* also
+  `git`. Each row is checked (spinner), there (✓ with what was found), missing (✗ with how to
+  fix it on this machine and, where the panel can, a button), waiting on another row (○) or
+  optional (⚠ in yellow). A missing review agent is the only red: the panel cannot set that up
+  for you. Agent, `gh` and its login keep the list away; `sh` and `git` only stop some reviews and
+  show as a yellow card above the list. Once all is there it says *All set* and the list comes.
+  It shows at a start only when something was missing last time; otherwise the list comes at
+  once, the check runs behind it, and the onboarding returns if something goes missing later.
+- **Install gh and git with a click.** *Install gh and log in* opens a tab on this computer (also
+  when a remote space is shown) that installs `gh` with this machine's package manager (winget,
+  scoop, choco; brew, MacPorts; apt, dnf, yum, pacman, zypper, apk) and runs `gh auth login`;
+  everything, a sudo password or a Windows prompt too, in sight. *Install git* does the same for
+  `git`; on Windows *Install Git for Windows* brings `git` and the `sh` reviews run in. With more
+  than one missing, *Install everything missing* does all in one tab. apt, yum and zypper use
+  GitHub's own repository for `gh`, distribution packages can be years old. The panel checks
+  every few seconds meanwhile, finds what was installed by its full path (no Herdr restart for
+  PATH) and loads the list. A `gh` too old for `gh auth status --json` shows as *too old* with
+  *Update gh*, not as logged out.
+- **Check setup.** Settings > Panel has *Check setup*: it checks everything again and shows the
+  checklist, which steps aside by itself when all is there.
+- **The exact system.** The onboarding says where it runs, e.g. *Windows 11 (26200) · winget ·
+  AMD64* or *Ubuntu 24.04 LTS (WSL) · apt · x86_64*; on Linux the distribution's own package
+  manager (from `/etc/os-release`) wins over others that happen to be there.
+- **The chosen agent counts.** The onboarding also shows when the agent picked in the settings
+  is not installed, even if another one is, with *Use Claude Code* (or OpenCode) to switch;
+  before, the review failed with *Review agent not found*.
+- Without `gh` or a login the panel no longer polls GitHub, so no raw `spawn gh` error shows.
+
+### Fixed
+
+- **Windows: reviews find `sh`.** The workers and every POSIX call (`kill`, `rm`, `ls`, `ps`)
+  go through one `sh`: on macOS and Linux plain `sh`, on Windows the first that runs of `sh` on
+  PATH (WSL, Git Bash), the one next to `git`, and Git for Windows' usual places, by full path.
+  No PATH change needed; before, `kill -0` failed there and running reviews looked dead.
+
 ## 0.3.0
 
 ### New
