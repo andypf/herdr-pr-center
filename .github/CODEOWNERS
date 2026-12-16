@@ -1,0 +1,30 @@
+# Who reviews what. GitHub requests these owners as reviewers on every pull request that
+# touches the paths below; the last matching line wins. With "Require review from Code Owners"
+# in the branch's ruleset their approval is required.
+
+# Everything not listed below.
+*                                   @andypf @hgw77
+
+# Security-relevant: what the review agent may read and run, the secrets removed from the
+# checkout, the prompts that mark PR content as untrusted, and what gets posted to GitHub.
+/mods/pr-center/bin/                @andypf @hgw77
+/mods/pr-center/core.js             @andypf @hgw77
+/mods/pr-center/service.js          @andypf @hgw77
+
+# The panel: view, texts, icons, where Herdr docks it.
+/mods/pr-center/main.js             @andypf @hgw77
+/mods/pr-center/strings.js          @andypf @hgw77
+/mods/pr-center/icons/              @andypf @hgw77
+/mods/pr-center/mod.json            @andypf @hgw77
+/keys.json                          @andypf @hgw77
+
+# Tests, CI and the install script.
+/tests/                             @andypf @hgw77
+/.github/workflows/                 @andypf @hgw77
+/scripts/                           @andypf @hgw77
+
+# Docs: README, the gallery's RECIPE, the changelog.
+/*.md                               @andypf @hgw77
+
+# Changes to the ownership itself.
+/.github/CODEOWNERS                 @andypf @hgw77
