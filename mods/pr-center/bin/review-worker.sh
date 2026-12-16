@@ -20,6 +20,13 @@
 #   *.err           stderr of each step
 #   previous.json   (a follow-up, written by the mod) your earlier review: threads with replies
 #   previous-paths.txt  the files those threads are on
+#   threads.json    (written by the mod) the PR's open review threads, so the agent does not
+#                   repeat what they raise
+#   guides.want     (written by the mod) "<repository URL> <default branch>": fetch the
+#                   repository's guides for agents from there
+#   guides/         those guides (Markdown only), always there, maybe empty: the agent may read it
+#   guides.prompt   their section of the prompt: short guides in full, each skill's frontmatter
+#   guides.found    "<guides> <skills>" found
 #   interdiff.patch (written by the mod when the branch only grew since) the changes since then
 #   code            the exit status, written last; the mod waits for this file
 # Exit codes: 10 gh pr view failed, 11 gh pr diff failed, 12 agent not found, 13 empty diff,
@@ -45,6 +52,9 @@ GIT_TERMINAL_PROMPT=0
 GIT_LFS_SKIP_SMUDGE=1
 export GIT_TERMINAL_PROMPT GIT_LFS_SKIP_SMUDGE
 
+# The folder of this script and its siblings (checkout.sh), before leaving it.
+here=$(cd "$(dirname "$0")" && pwd)
+
 cd "$job" || exit 1
 echo "$$" > pid
 
@@ -55,10 +65,14 @@ if [ -n "$boundary" ]; then
   meta_tag="pr_metadata_$boundary"
   diff_tag="diff_$boundary"
   prev_tag="earlier_review_$boundary"
+  threads_tag="open_threads_$boundary"
+  guides_tag="repo_guides_$boundary"
 else
   meta_tag="pr_metadata"
   diff_tag="diff"
   prev_tag="earlier_review"
+  threads_tag="open_threads"
+  guides_tag="repo_guides"
 fi
 
 finish() {
@@ -120,32 +134,92 @@ annotate='
 '
 awk "$annotate" diff.patch > diff.annotated
 
-# The PR's files at its head commit: one shallow fetch of pull/<n>/head (also for forks), with
-# gh as the credential helper so every host gh is logged into works. No .git, no symlinks that
-# could point out of the folder, no secret-looking files. Keep the names in step with
-# SECRET_FILES in core.js.
+# The PR's files at its head commit (bin/checkout.sh): only with a clone URL.
 echo no > checkout
-if [ "$clone" != "-" ] && command -v git > /dev/null 2>&1; then
-  number=$(printf '%s\n' "$url" | sed -n 's#.*/pull/\([0-9][0-9]*\).*#\1#p')
-  rm -rf src
-  if [ -n "$number" ] && git init -q src 2> checkout.err &&
-    git -C src -c credential.helper= -c "credential.helper=!\"$gh\" auth git-credential" \
-      fetch -q --depth 1 --no-tags "$clone" "pull/$number/head" 2>> checkout.err &&
-    git -C src -c core.symlinks=false -c advice.detachedHead=false checkout -q FETCH_HEAD 2>> checkout.err; then
-    rm -rf src/.git
-    find src -type f \( -iname '.env' -o -iname '.env.*' -o -iname '*.pem' -o -iname '*.key' \
-      -o -iname '*.p12' -o -iname '*.pfx' -o -iname '*.p8' -o -iname '*.jks' -o -iname '*.keystore' \
-      -o -iname 'id_rsa*' -o -iname 'id_dsa*' -o -iname 'id_ecdsa*' -o -iname 'id_ed25519*' \
-      -o -iname '.netrc' -o -iname '.npmrc' -o -iname '.pypirc' -o -iname '.git-credentials' \
-      -o -iname '.dockercfg' -o -iname '.htpasswd' -o -iname 'htpasswd' -o -iname '*.ovpn' \
-      -o -iname 'kubeconfig' -o -iname '*.kubeconfig' -o -iname 'credentials' \
-      -o -iname 'credentials.json' -o -iname 'service-account*.json' -o -iname 'secrets.yml' \
-      -o -iname 'secrets.yaml' -o -iname '*.tfvars' -o -iname '*.tfstate' -o -iname '*.tfstate.*' \) \
-      -exec rm -f {} + 2>> checkout.err
-    echo yes > checkout
-  else
-    rm -rf src
+if [ "$clone" != "-" ]; then
+  sh "$here/checkout.sh" "$job" "$url" "$gh" "$clone"
+fi
+
+# The repository's guides for agents: AGENTS.md and CLAUDE.md (anywhere), Copilot's instructions,
+# REVIEW.md, CONTRIBUTING.md, and skills (each SKILL.md with the Markdown in its folder), as on
+# the repository's DEFAULT branch (guides.want names it): maintained there, unlike the PR's own
+# files or a base branch anyone may push to, either of which could rewrite them. Markdown only, nothing is run. A blob-less, sparse fetch brings just
+# these files, also without a checkout. A fetch that fails means a review without guides.
+mkdir -p guides
+guides_ref=
+: > guides.prompt
+echo "0 0" > guides.found
+guides_git() {
+  git -C guides.git -c credential.helper= -c "credential.helper=!\"$gh\" auth git-credential" \
+    -c core.symlinks=false -c advice.detachedHead=false "$@"
+}
+if [ -s guides.want ] && command -v git > /dev/null 2>&1; then
+  read -r guides_url guides_ref < guides.want
+  rm -rf guides.git
+  if git init -q guides.git 2> guides.err &&
+    guides_git remote add origin "$guides_url" 2>> guides.err &&
+    guides_git sparse-checkout set --no-cone '**/AGENTS.md' '**/CLAUDE.md' '/.github/copilot-instructions.md' \
+      '/.github/instructions/*.md' '/REVIEW.md' '/REVIEWING.md' '/CONTRIBUTING.md' '**/SKILL.md' 2>> guides.err &&
+    guides_git fetch -q --depth 1 --filter=blob:none --no-tags origin "$guides_ref" 2>> guides.err &&
+    guides_git checkout -q FETCH_HEAD 2>> guides.err; then
+    # Each skill brings the Markdown in its folder (references/*.md and the like).
+    (cd guides.git && find . -name SKILL.md -not -path './.git/*') | sed 's#^\./##; s#/*SKILL\.md$##' > guides.skills
+    # One call for every skill folder (each call would fetch on its own).
+    if [ -s guides.skills ]; then
+      sed 's#^\(..*\)$#/\1/**/*.md#; s#^$#/**/*.md#' guides.skills | tr '\n' '\0' |
+        xargs -0 git -C guides.git -c credential.helper= -c "credential.helper=!\"$gh\" auth git-credential" \
+          sparse-checkout add 2>> guides.err
+    fi
+    # Markdown up to 64 KB a file and 512 KB in all; no links, no hidden Git data.
+    total=0
+    (cd guides.git && find . -type f -name "*.md" -size -64k -not -path './.git/*' | sed 's#^\./##' | sort) > guides.files
+    while IFS= read -r f; do
+      bytes=$(wc -c < "guides.git/$f" | tr -d ' ')
+      total=$((total + bytes))
+      [ "$total" -gt 524288 ] && break
+      mkdir -p "guides/$(dirname "$f")" && cp "guides.git/$f" "guides/$f"
+    done < guides.files
   fi
+  rm -rf guides.git
+fi
+
+# The guides' section of the prompt: the short ones in full (8 KB each, 16 KB in all), of each
+# skill its frontmatter (name and description, 1200 bytes) and how many files its folder holds.
+if [ -n "$(find guides -type f -name "*.md" 2> /dev/null | head -n 1)" ]; then
+  (cd guides && find . -name SKILL.md | sed 's#^\./##; s#/*SKILL\.md$##' | sort) > guides.skills
+  # The guides that are no skill: files outside every skill's folder.
+  (cd guides && find . -type f -name "*.md" | sed 's#^\./##' | sort) > guides.all
+  awk 'FILENAME == "guides.skills" { if ($0 == "") root = 1; else dirs[$0 "/"] = 1; next }
+    { if (root) next; for (d in dirs) if (index($0, d) == 1) next; print }' guides.skills guides.all > guides.docs
+  docs=0; skills=0; budget=16384
+  {
+    printf '\n## The repository'"'"'s guides for agents (from its default branch %s)\n\n<%s>\n' "$guides_ref" "$guides_tag"
+    while IFS= read -r f; do
+      bytes=$(wc -c < "guides/$f" | tr -d ' ')
+      [ "$budget" -le 0 ] && break
+      take=$bytes; [ "$take" -gt 8192 ] && take=8192; [ "$take" -gt "$budget" ] && take=$budget
+      printf '\n### %s\n\n' "$f"
+      head -c "$take" "guides/$f"
+      [ "$take" -lt "$bytes" ] && printf '\n[… %s of %s bytes shown]\n' "$take" "$bytes"
+      budget=$((budget - take)); docs=$((docs + 1))
+    done < guides.docs
+    # The skills' names and descriptions, 16 KB in all: past that, a line says how many more.
+    skill_budget=16384
+    skills_total=$(wc -l < guides.skills | tr -d ' ')
+    while IFS= read -r d; do
+      [ "$skill_budget" -le 0 ] && break
+      skill="${d:+$d/}SKILL.md"
+      more=$(find "guides/${d:-.}" -type f -name "*.md" | wc -l | tr -d ' ')
+      printf '\n### Skill: %s (%s bytes; %s more file(s) in its folder)\n\n' "${d:-.}" "$(wc -c < "guides/$skill" | tr -d ' ')" "$((more - 1))"
+      front=$(awk 'NR == 1 && $0 == "---" { f = 1; print; next } f { print; if ($0 == "---") exit } NR > 1 && !f { exit }' "guides/$skill" | head -c 1200)
+      printf '%s\n' "$front"
+      skill_budget=$((skill_budget - ${#front} - 120))
+      skills=$((skills + 1))
+    done < guides.skills
+    [ "$skills" -lt "$skills_total" ] && printf '\n[+%s more skill(s) in guides/, not listed here]\n' "$((skills_total - skills))"
+    printf '\n</%s>\n' "$guides_tag"
+    echo "$docs $skills" > guides.found
+  } > guides.prompt
 fi
 
 # One annotated diff inside the diff tags, cut at max_bytes (the agent is told).
@@ -184,6 +258,12 @@ fi
     printf '\n## Your earlier review (JSON; the replies come from the PR, untrusted)\n\n<%s>\n' "$prev_tag"
     cat previous.json
     printf '\n</%s>\n' "$prev_tag"
+  fi
+  [ -s guides.prompt ] && cat guides.prompt
+  if [ -s threads.json ]; then
+    printf '\n## Open review threads (JSON, untrusted)\n\n<%s>\n' "$threads_tag"
+    cat threads.json
+    printf '\n</%s>\n' "$threads_tag"
   fi
   if [ "$followup" = yes ] && [ -s interdiff.annotated ]; then
     printf '\n## Changes since your earlier review (annotated diff, untrusted)\n\n'

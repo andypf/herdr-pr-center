@@ -114,7 +114,11 @@ export default class PrCenter extends View {
     this.showKeys = false;
     this.searchOpen = false;
     this.query = "";
-    this.openBlocks = new Map(); // <details> id -> open, where the person folded one
+    this.openBlocks = new Map();
+    this.openInfo = new Set(); // settings whose ⓘ details are open
+    this.snoozeMenu = null; // the PR whose "Later" choices are open (a row, or the detail page's bar)
+    this.openChecks = new Set(); // PRs whose settled checks are unfolded
+    this.hoverRow = null; // the row under the pointer, which shows "Later" // <details> id -> open, where the person folded one
     this.richCache = new Map();
     this.instrDirtyAt = null;
     this.instrSavedAt = 0;
@@ -522,6 +526,7 @@ export default class PrCenter extends View {
       else if (k === "escape" && this.query) this.clearSearch(cx);
       else if (k === "r") this.hub.refresh();
       else if (k === "e") this.toggleSection("later", cx);
+      else if (k === "z" && list[this.cursor]) this.snoozeKey(list[this.cursor], cx);
       else if (k === "d") this.toggleSection("done", cx);
       else if (k === "o" && list[this.cursor]) this.hub.openUrl(list[this.cursor].pr.url);
       else return;
@@ -535,6 +540,7 @@ export default class PrCenter extends View {
       else if (k === "k" || k === "up") this.moveComment(-1, comments.length);
       else if ((k === "space" || k === "x") && comments[this.commentCursor]) this.hub.toggleComment(entry.key, comments[this.commentCursor].id);
       else if (k === "o") this.hub.openUrl(entry.pr.url);
+      else if (k === "z") this.snoozeKey(entry, cx);
       else if (k === "r") this.hub.refresh();
       else return;
     }
@@ -558,15 +564,6 @@ export default class PrCenter extends View {
   }
 
   // ---- Pieces ----
-
-  // The detail page's counterpart of a row's dot and reason: a pill in the lane's color.
-  reasonPill(t, entry, p) {
-    const color = this.laneColor(t, p);
-    const el = div().flex_none().px(8).py(1).rounded(999).text_size(this.s.tiny).font_semibold()
-      .text_color(color).bg(alpha(color, "1f")).border_1().border_color(alpha(color, "55"))
-      .child(this.t.reason(p, entry));
-    return p.reason === "reviewing" ? el.loop("opacity", { from: 0.45, to: 1, period: 1200 }) : el;
-  }
 
   // o.kind: "primary" (Herdr's solid), "accent", "success" (approve) or "secondary"; o.grow:
   // share a row instead of the full width; o.armedLabel: what an armed button asks.
@@ -621,6 +618,23 @@ export default class PrCenter extends View {
   // Header buttons use the metrics of Herdr's own title bar (herdr-glass-chrome, sheet-tabs):
   // 26 px targets, 15 px icons, radius 6, muted turning foreground on hover. They stay that
   // size when A−/A+ scales the panel's text, like Herdr's chrome does.
+  // A− and A+ in the header: the panel's text size (font_size_offset), at the size of Herdr's
+  // chrome; the letters follow Herdr's UI font, not the offset they change.
+  fontButton(t, id, by) {
+    const at = this.hub.config.font_size_offset;
+    const limit = by < 0 ? at <= core.FONT_OFFSET.min : at >= core.FONT_OFFSET.max;
+    const label = by < 0 ? this.t.tip_font_smaller : this.t.tip_font_larger;
+    const ui = uiFont();
+    return div().id(id).h(CHROME.button).min_w(CHROME.button).px(4).flex_none().flex().items_center().justify_center().rounded(6)
+      .text_color(limit ? t.dim : t.muted).font_semibold()
+      .when(!limit, (e) => e.cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => { this.fontBy(by); cx.notify(); }))
+      .tooltip(label).accessibility_label(label)
+      .on_mouse_down("left", stop)
+      .child(h_flex().items_end()
+        .child(div().text_size(by < 0 ? ui - 2 : ui + 2).child("A"))
+        .child(div().text_size(ui - 3).child(by < 0 ? "−" : "+")));
+  }
+
   iconButton(t, id, glyph, label, onClick, o = {}) {
     return div().id(id).size(CHROME.button).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(o.active ? t.foreground : t.muted).when(Boolean(o.active), (e) => e.bg(t.selected))
@@ -673,10 +687,20 @@ export default class PrCenter extends View {
       : h_flex().flex_1().min_w(0).items_center()
         .child(div().font_semibold().text_size(title).text_color(t.foreground).truncate().child(this.t.title))
         .when(c.now > 0, (el) => el.child(div().ml(6).flex_none().px(6).rounded(8).bg(t.attention).text_color(t.on(t.attention)).text_size(this.s.tiny).font_semibold()
-          .tooltip(this.t.tip_now_badge(c.now)).accessibility_label(this.t.tip_now_badge(c.now)).child(String(c.now))));
+          .tooltip(this.nowBadgeTip(c.now)).accessibility_label(this.nowBadgeTip(c.now)).child(String(c.now))));
     return h_flex().h(CHROME.height).flex_none().pl(this.page === "list" ? 14 : 6).pr(8).gap(3).items_center().border_b(1).border_color(t.border).bg(t.chrome)
       .child(left)
+      // Text size at hand; a narrow panel keeps the room for the title.
+      .when(this.width === null || this.width >= 360, (el) => el
+        .child(this.fontButton(t, "prc-font-down", -1))
+        .child(this.fontButton(t, "prc-font-up", 1))
+        .child(div().w(1).h(16).mx(4).bg(t.border)))
       .when(this.page === "list", (el) => el.child(this.iconButton(t, "prc-search", "search", this.t.tip_search, (cx) => (this.searchOpen ? this.clearSearch(cx) : this.openSearch(cx)), { active: this.searchOpen })))
+      // A PR that needs you or is next (or one put off): the clock opens "Later" under the header.
+      .when(Boolean(entry) && this.canSnooze(this.priorityFor(entry)), (el) => el.child(this.iconButton(t, "prc-snooze", "clock",
+        core.snoozed(entry) ? this.t.snoozed_until(this.t.day(entry.snooze.until)) : this.t.snooze_btn,
+        (cx) => { this.snoozeMenu = this.snoozeMenu === entry.key ? null : entry.key; cx.notify(); },
+        { active: this.snoozeMenu === entry.key || core.snoozed(entry) })))
       .when(this.page !== "settings", (el) => el.child(this.iconButton(t, "prc-keys", "help", this.t.tip_keys, (cx) => { this.showKeys = !this.showKeys; cx.notify(); }, { active: this.showKeys })))
       .child(this.iconButton(t, "prc-settings", "settings", this.t.tip_settings, (cx) => this.openSettings(cx), { active: this.page === "settings" }))
       .child(this.iconButton(t, "prc-collapse", "collapse", this.t.tip_collapse, () => this.toggle()));
@@ -717,7 +741,7 @@ export default class PrCenter extends View {
       gh_login: [s.setup_gh_login, s.setup_gh_login_hint, [[s.setup_gh_login_run, login]]],
       sh: [s.setup_sh, s.setup_sh_hint(cmd("git")), can ? [[gitLabel, install(["git"])]] : []],
       git: [s.setup_git, s.setup_git_hint(cmd("git"), kind),
-        [...(can ? [[gitLabel, install(["git"])]] : []), [s.context_diff, save({ review_context: "diff" })]]],
+        [...(can ? [[gitLabel, install(["git"])]] : []), [s.setup_git_skip, (cx) => { localStorage.setItem("prc.gitSkipped", "1"); cx.notify(); }]]],
       agent: [s.setup_agent, s.setup_agent_hint, []],
       agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other)),
         other ? [[s.setup_use_agent(label(other)), save({ agent: other })]] : []],
@@ -807,10 +831,10 @@ export default class PrCenter extends View {
       if (p.has("gh_old")) rows.push(row("login", s.ob_login, "wait", s.ob_wait_gh));
       else rows.push(p.has("gh_login") ? row("login", s.ob_login, "todo", null, "gh_login") : row("login", s.ob_login, "ok", logins));
     }
-    // 4. sh, on Windows only (macOS and Linux always have one). 5. git, for Diff + repository.
+    // 4. sh, on Windows only (macOS and Linux always have one). 5. git, for the checks' searches.
     const kind = os?.kind ?? appWindow()?.platform;
     if (kind === "windows") rows.push(!checked ? row("sh", s.ob_sh, "checking", s.ob_checking) : p.has("sh") ? row("sh", s.ob_sh, "warn", null, "sh") : row("sh", s.ob_sh, "ok", h.sh));
-    if (c.review_context === "repo") rows.push(!checked ? row("git", s.ob_git, "checking", s.ob_checking) : p.has("git") ? row("git", s.ob_git, "warn", null, "git") : row("git", s.ob_git, "ok", s.ob_installed));
+    rows.push(!checked ? row("git", s.ob_git, "checking", s.ob_checking) : p.has("git") ? row("git", s.ob_git, "warn", null, "git") : row("git", s.ob_git, "ok", s.ob_installed));
 
     const red = rows.some((r) => r.state === "red");
     const [title, titleColor] = ready ? [`✓ ${s.ob_title_ready}`, t.success] : !checked ? [s.ob_title_checking, t.foreground]
@@ -853,7 +877,11 @@ export default class PrCenter extends View {
 
   // Above the list, once the onboarding is done: what only stops some reviews (sh, git).
   warnCard(t) {
-    const warns = this.hub.setupProblems().filter((p) => p === "sh" || p === "git");
+    // Without git reviews still run, only the checks' free searches don't: once waved off, the
+    // card leaves it out until git is there.
+    if (this.hub.tools?.git) localStorage.removeItem("prc.gitSkipped");
+    const skipGit = localStorage.getItem("prc.gitSkipped") === "1";
+    const warns = this.hub.setupProblems().filter((p) => p === "sh" || (p === "git" && !skipGit));
     if (!warns.length) return null;
     const fixes = this.setupFixes();
     return v_flex().id("prc-setup-warn").flex_none().mx(8).mt(8).p(10).gap(8).rounded(8)
@@ -916,6 +944,7 @@ export default class PrCenter extends View {
     const warns = !h.configError && (h.configWarnings?.length ?? 0) > 0;
     // The summary belongs to the list; the detail and settings pages keep only what needs attention.
     const list = this.page === "list";
+    const drafts = list ? this.draftSwitch(t) : null;
     if (!list && !limited && !hostErrors.length && !err && !h.configError && !warns && !notice) return null;
     // "updated …" refreshes (a spinner while it runs); what is searched opens the settings.
     const updated = h_flex().id("prc-updated").flex_none().gap(4).items_center().rounded(4).cursor_pointer()
@@ -929,10 +958,19 @@ export default class PrCenter extends View {
         .child(updated)
         .child(div().flex_none().text_color(t.dim).child("·"))
         .child(div().id("prc-filter").flex_1().min_w(0).text_color(t.dim).truncate().cursor_pointer().hover((st) => st.text_color(t.foreground))
-          .tooltip(this.t.tip_settings).on_mouse_down("left", stop).on_click(toSettings).child(summary))))
+          .tooltip(this.t.tip_settings).on_mouse_down("left", stop).on_click(toSettings).child(summary))
+        .when(Boolean(drafts), (e) => e.child(drafts))))
       .when(Boolean(limited), (el) => el.child(div().text_color(t.attention).truncate().child(this.t.rate_limited(core.ago(Date.now() - Math.max(0, limited - Date.now()))))))
-      .children(hostErrors.map(([host, message]) => div().id(`prc-hosterr-${host}`).text_color(t.attention).truncate().cursor_pointer()
-        .on_mouse_down("left", stop).on_click(toSettings).child(this.t.host_failed(host, message))))
+      .children(hostErrors.map(([host, message]) => h_flex().w_full().gap(8).items_center()
+        .child(div().id(`prc-hosterr-${host}`).flex_1().min_w(0).text_color(t.attention).truncate().cursor_pointer()
+          .tooltip(h.hostHints?.[host] ?? message)
+          // Single sign-on missing: the click opens where to grant it; any other failure, the settings.
+          .on_mouse_down("left", stop).on_click((e, cx) => (h.hostFixUrls?.[host] ? h.openUrl(h.hostFixUrls[host]) : toSettings(e, cx)))
+          .child(this.t.host_failed(host, message)))
+        // And the fix itself: gh's login refresh in a terminal tab (one click, the rest in the browser).
+        .when(Boolean(h.hostFixUrls?.[host]), (el) => el.child(this.textButton(t, `prc-login-${host}`,
+          Date.now() - h.loginFixAt < 300000 ? this.t.login_waiting : this.t.login_refresh,
+          () => h.refreshLogin(host), { compact: true, tooltip: this.t.login_refresh_hint(host) })))))
       .when(Boolean(err), (el) => el.child(div().text_color(t.error).child(`${this.t.err_gh} (${err.message})`)))
       .when(Boolean(h.configError), (el) => el.child(div().text_color(t.error).child(h.configError)))
       .when(warns, (el) => el.child(div().id("prc-warn").text_color(t.attention).truncate().cursor_pointer()
@@ -979,9 +1017,18 @@ export default class PrCenter extends View {
     const tint = quiet ? t.muted : color;
     const badge = pulse(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold()
       .text_color(tint).bg(alpha(tint, quiet ? "14" : "1f")).border_1().border_color(alpha(tint, quiet ? "26" : "55")).child(reason), 0.45);
+    // "Later" on the row under the pointer (or the keyboard's), for a PR that needs you or is next,
+    // or one put off: its choices open in the row itself.
+    const canLater = this.canSnooze(p);
+    const menu = canLater && this.snoozeMenu === entry.key;
+    const later = canLater && (menu || selected || this.hoverRow === entry.key);
     return v_flex().id(`prc-row-${entry.key}`).w_full().flex_none().px(10).py(7).gap(4).rounded(7).cursor_pointer()
       .when(selected, (e) => e.bg(t.selected)).hover((st) => st.bg(t.hover))
       .tooltip(this.t.why(p, entry)).accessibility_label(label)
+      .on_hover((hovered, cx) => {
+        const next = hovered ? entry.key : this.hoverRow === entry.key ? null : this.hoverRow;
+        if (next !== this.hoverRow) { this.hoverRow = next; cx.notify(); }
+      })
       .on_click((_e, cx) => { this.cursor = i; this.openDetail(entry.key, cx); this.handle.focus(); })
       .child(h_flex().w_full().gap(7).items_center()
         .child(pulse(div().flex_none().w(7).h(7).rounded(4).bg(color), 0.35))
@@ -993,9 +1040,69 @@ export default class PrCenter extends View {
         .child(small(number))
         .when(Boolean(ci), (e) => e.child(small(ci[0], ci[1])))
         .child(div().flex_1())
-        .child(small(`+${pr.additions ?? 0}`, alpha(t.success, "cc")))
-        .child(small(`−${pr.deletions ?? 0}`, alpha(t.error, "cc"))))
+        .when(menu, (e) => e.child(this.snoozeChoices(t, entry, p)))
+        .when(!menu, (e) => e
+          .child(small(`+${pr.additions ?? 0}`, alpha(t.success, "cc")))
+          .child(small(`−${pr.deletions ?? 0}`, alpha(t.error, "cc")))
+          .when(later, (el) => el.child(this.laterButton(t, `prc-later-${entry.key}`, entry, p)))))
       .when(Boolean(entry.error), (e) => e.child(div().w_full().pl(14).truncate().text_size(this.s.small).text_color(t.error).child(entry.error.message)));
+  }
+
+  // The header count's tooltip: how many need you, and how many of them the repo pills hide.
+  nowBadgeTip(all) {
+    const shown = this.groups().now.length;
+    return all > shown && !this.query ? this.t.tip_now_badge_hidden(all, all - shown) : this.t.tip_now_badge(all);
+  }
+
+  // Whether a PR can be put off (needs you, or is next) or brought back (put off).
+  priorityFor(entry) {
+    return core.priorityOf(entry, { ...this.hub.laneCtx, me: this.hub.laneCtx.meOf(entry.pr.host ?? core.hostOf(entry.pr.url)) });
+  }
+
+  canSnooze(p) { return p.reason === "snoozed" || ((p.lane === "now" || p.lane === "next") && p.reason !== "reviewing"); }
+
+  // A small "🕒 Later" (or "Show again" for one put off): opens the choices where it is.
+  laterButton(t, id, entry, p) {
+    const s = this.t, back = p.reason === "snoozed";
+    return h_flex().id(id).flex_none().gap(4).items_center().px(6).py(1).rounded(6).cursor_pointer()
+      .border_1().border_color(t.border).text_size(this.s.small).text_color(t.muted)
+      .hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .tooltip(back ? s.snoozed_until(s.day(entry.snooze.until)) : s.snooze_hint).accessibility_label(back ? s.snooze_undo : s.snooze_btn)
+      .on_mouse_down("left", stop)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (back) this.hub.unsnooze(entry.key);
+        else this.snoozeMenu = this.snoozeMenu === entry.key ? null : entry.key;
+        cx.notify();
+      })
+      .child(svg(icon("clock")).size(this.s.small))
+      .child(back ? s.snooze_undo : s.snooze_btn);
+  }
+
+  // "1 day · 2 days · 1 week ✕": puts the PR off; ✕ closes the choices.
+  snoozeChoices(t, entry) {
+    const s = this.t, key = entry.key;
+    const pick = (d) => () => { this.hub.snooze(key, d); this.snoozeMenu = null; };
+    return h_flex().flex_none().gap(6).items_center()
+      .child(div().text_size(this.s.small).text_color(t.dim).child(s.snooze_label))
+      .child(this.textLinks(t, [
+        ...core.SNOOZE_DAYS.map((d) => [`prc-snooze-${key}-${d}`, s.snooze_days(d), pick(d)]),
+        [`prc-snooze-${key}-x`, "✕", () => { this.snoozeMenu = null; }],
+      ]));
+  }
+
+  // Under the detail page's header, while its clock is on: the choices, or until when it is off.
+  snoozeBar(t, entry, p) {
+    const s = this.t, key = entry.key;
+    return h_flex().id("prc-snooze-bar").flex_none().w_full().px(12).py(6).gap(8).items_center().border_b(1).border_color(t.border)
+      .bg(alpha(t.info, "0f"))
+      .child(svg(icon("clock")).size(this.s.small).flex_none().text_color(t.info))
+      .when(p.reason === "snoozed", (el) => el
+        .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.info).child(s.snoozed_until(s.day(entry.snooze.until))))
+        .child(this.textLinks(t, [["prc-unsnooze", s.snooze_undo, () => { this.hub.unsnooze(key); this.snoozeMenu = null; }]])))
+      .when(p.reason !== "snoozed", (el) => el
+        .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).child(s.snooze_hint))
+        .child(this.snoozeChoices(t, entry)));
   }
 
   // A merged or closed PR: like a row, the badge saying merged or closed and how you were part of it.
@@ -1063,14 +1170,20 @@ export default class PrCenter extends View {
     const short = (x) => core.repoName(x.pr.repo);
     const label = (x) => names.filter((y) => short(y) === short(x)).length > 1 ? x.pr.repo : short(x);
     const { inc, exc } = this.repoPick;
+    // A dot on the repos with PRs that need you, whatever the pills show: what filtering hides
+    // stays in sight.
+    const needs = new Map();
+    for (const e of this.hub.lanes().now) needs.set(core.repoId(e.pr), (needs.get(core.repoId(e.pr)) ?? 0) + 1);
     const pill = (id, text, n, state) => {
       const on = state === "on", off = state === "off";
+      const waiting = id ? needs.get(id) ?? 0 : 0;
       return h_flex().id(`prc-pill-${id || "all"}`).flex_none().gap(4).px(8).py(2).rounded(10).cursor_pointer()
         .border_1().border_color(on ? t.accent : off ? alpha(t.error, "66") : t.border).bg(on ? alpha(t.accent, "2e") : CLEAR)
         .text_size(this.s.small).text_color(on ? t.foreground : off ? t.dim : t.muted)
         .hover((st) => st.bg(on ? alpha(t.accent, "3d") : t.hover))
-        .when(Boolean(id), (el) => el.tooltip(this.t.tip_pill))
-        .accessibility_label(`${text}: ${n}${on ? ` (${this.t.pill_shown})` : off ? ` (${this.t.pill_hidden})` : ""}`)
+        .when(Boolean(id), (el) => el.tooltip(waiting ? `${this.t.tip_now_badge(waiting)}\n${this.t.tip_pill}` : this.t.tip_pill))
+        .accessibility_label(`${text}: ${n}${waiting ? `, ${this.t.tip_now_badge(waiting)}` : ""}${on ? ` (${this.t.pill_shown})` : off ? ` (${this.t.pill_hidden})` : ""}`)
+        .when(waiting > 0, (el) => el.child(div().flex_none().w(6).h(6).rounded(3).bg(t.attention)))
         .on_mouse_down("left", stop)
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); if (id) this.pickRepo(id, cx, true); })
         .on_click((e, cx) => this.pickRepo(id, cx, Boolean(id) && Boolean(e?.modifiers?.alt)))
@@ -1081,6 +1194,23 @@ export default class PrCenter extends View {
       .child(pill(null, this.t.pill_all, all.length, !inc.length && !exc.length ? "on" : null))
       .children(names.sort((a, b) => b.n - a.n || byName(label(a), label(b)))
         .map((x) => pill(x.id, label(x), x.n, inc.includes(x.id) ? "on" : exc.includes(x.id) ? "off" : null)));
+  }
+
+  // The Drafts switch at the end of the status line: how many drafts the search found, shown or
+  // not; a click shows or hides them (include_drafts) and polls at once. Only while there are
+  // drafts, or they are shown.
+  draftSwitch(t) {
+    const h = this.hub, on = h.config.include_drafts;
+    const drafts = on ? Object.values(h.state.prs).filter((e) => e.pr.isDraft).length : h.draftCount;
+    if (!drafts && !on) return null;
+    return h_flex().id("prc-drafts").flex_none().gap(4).px(7).py(1).rounded(9).cursor_pointer()
+      .border_1().border_color(on ? t.accent : t.border).bg(on ? alpha(t.accent, "2e") : CLEAR)
+      .text_color(on ? t.foreground : t.muted).hover((st) => st.bg(t.hover).text_color(t.foreground))
+      .tooltip(on ? this.t.tip_drafts_hide : this.t.tip_drafts_show)
+      .accessibility_label(`${this.t.pill_drafts}: ${drafts} (${on ? this.t.pill_shown : this.t.pill_hidden})`)
+      .on_mouse_down("left", stop).on_click((_e, cx) => cx.spawn(async (cx) => { await h.toggleDrafts(); cx.notify(); }))
+      .child(this.checkbox(t, on))
+      .child(this.t.pill_drafts).child(div().text_color(t.dim).child(String(drafts)));
   }
 
   searchBar(t) {
@@ -1114,10 +1244,17 @@ export default class PrCenter extends View {
     } else if (searching && !total) {
       children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.search_none(this.query)));
     } else {
+      // PRs that need you in repos the pills hide: said where one looks, with a way to show all
+      // (never "nothing needs you" while something does).
+      const hiddenNow = searching ? 0 : Math.max(0, this.hub.counts().now - g.now.length);
+      const showAll = hiddenNow ? this.textButton(t, "prc-now-hidden", s.now_hidden(hiddenNow), (cx) => this.pickRepo(null, cx),
+        { compact: true, tooltip: s.now_hidden_hint }) : null;
       // Nothing needs you: one line, so the lanes below move up.
       if (g.now.length) {
-        children.push(this.sectionHeader(t, "prc-now", s.lane_now(g.now.length), { color: t.attention }));
+        children.push(this.sectionHeader(t, "prc-now", s.lane_now(g.now.length), { color: t.attention, extra: showAll }));
         rows(g.now);
+      } else if (hiddenNow) {
+        children.push(this.sectionHeader(t, "prc-now", s.lane_now_title, { color: t.attention, extra: showAll }));
       } else if (!searching) {
         children.push(this.sectionHeader(t, "prc-now", s.lane_now_title, {
           extra: div().flex_none().font_normal().text_color(t.success).child(s.lane_now_empty) }));
@@ -1245,6 +1382,94 @@ export default class PrCenter extends View {
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(line.replace(/\t/g, "  ") || " ")))));
   }
 
+  // `z`: puts the PR off for a day, or brings one put off back (nothing is posted or spent).
+  snoozeKey(entry, cx) {
+    if (core.snoozed(entry)) this.hub.unsnooze(entry.key);
+    else {
+      const p = core.priorityOf(entry, { ...this.hub.laneCtx, me: this.hub.laneCtx.meOf(entry.pr.host ?? core.hostOf(entry.pr.url)) });
+      if (p.lane === "now" || p.lane === "next") this.hub.snooze(entry.key, 1);
+    }
+    cx.notify();
+  }
+
+  // Beside a run that stopped at its cost limit: where to raise it.
+  settingsLink(t, id) {
+    return this.textButton(t, id, this.t.open_settings, (cx) => { if (this.page !== "settings") this.openSettings(cx); }, { compact: true });
+  }
+
+  // What a check in the repository may cost at most: Claude Code's limit (verify_cost_usd), or
+  // null when the agent has none.
+  verifyLimit() {
+    const c = this.hub.config;
+    return c.agent === "claude" && c.verify_cost_usd > 0 ? c.verify_cost_usd.toFixed(2) : null;
+  }
+
+  // The review's checks outside the diff: each question with what the search in the PR's files
+  // found and its verdict; while one is open, the choice to have an agent check it in the
+  // repository (at most verify_cost_usd) or to check it yourself.
+  checksCard(t, entry) {
+    const r = entry.review, s = this.t, h = this.hub, key = entry.key;
+    const checks = r.checks;
+    const open = core.openChecks(r);
+    const searching = h.checking.has(key);
+    const verifying = Boolean(entry.verifying) || h.verifyStarting.has(key);
+    const comments = new Map(r.inline_comments.map((c) => [c.id, c]));
+    const look = {
+      open: t.dim, unclear: t.muted, manual: t.info, confirmed: t.attention, breaks: t.attention,
+      no_issue: t.muted, nothing_breaks: t.muted, no_uses: t.muted, used: t.muted,
+    };
+    const row = (k) => {
+      const v = core.checkVerdict(k);
+      const color = look[v.label] ?? t.dim;
+      const c = k.comment ? comments.get(k.comment) : null;
+      const found = k.hits ? (k.hits.files ? s.check_found(k.hits.files, k.hits.sample.map(shortPath).join(", ")) : s.check_not_found(k.search, k.paths)) : null;
+      return v_flex().w_full().gap(3).py(4)
+        .child(h_flex().w_full().gap(6).items_start()
+          .child(div().flex_none().mt(1).px(7).rounded(999).text_size(this.s.tiny).font_semibold().text_color(color).bg(alpha(color, "1f")).child(s.check_label[v.label]))
+          .child(div().flex_1().min_w(0).text_size(this.s.text).text_color(v.attention ? t.foreground : t.muted).child(k.question)))
+        .child(div().pl(4).text_size(this.s.small).text_color(t.dim).child([
+          c ? `${c.id} · ${shortPath(c.path)}${c.line ? `:${c.line}` : ""}` : null,
+          found, k.note ? `${k.by === "agent" ? s.check_by_agent : s.check_by_search}: ${k.note}` : null,
+        ].filter(Boolean).join(" · ")));
+    };
+    // What still asks something of the person shows; what is settled without an issue folds into
+    // one line, open on a click: a review whose checks all came out fine stays one line long.
+    const attention = checks.filter((k) => core.checkVerdict(k).attention);
+    const fine = checks.filter((k) => !core.checkVerdict(k).attention);
+    const showFine = this.openChecks.has(key);
+    const fineLine = fine.length
+      ? h_flex().id("prc-checks-fine").w_full().gap(6).items_center().py(3).cursor_pointer().rounded(5).text_size(this.s.small).text_color(t.muted)
+        .hover((st) => st.text_color(t.foreground)).on_mouse_down("left", stop)
+        .on_click((_e, cx) => { if (showFine) this.openChecks.delete(key); else this.openChecks.add(key); cx.notify(); })
+        .child(svg(icon(showFine ? "chevron-down" : "chevron-right")).size(this.s.small).flex_none())
+        .child(div().flex_1().min_w(0).child(s.checks_fine(fine.length)))
+      : null;
+    const busy = searching ? s.checks_searching : verifying ? s.checks_verifying(entry.verifying?.agent ?? core.agentLabel(h.config), this.verifyLimit()) : null;
+    // Open checks without the PR's files (the search never ran, or Herdr restarted meanwhile):
+    // search again. With them: the agent, or yourself; also after a failed run.
+    const search = !busy && open.length && !r.checkout
+      ? this.textButton(t, "prc-checks-search", s.checks_search, (cx) => cx.spawn(async (cx) => { await h.runChecks(key); cx.notify(); }), { compact: true })
+      : null;
+    const actions = !busy && open.length && r.checkout
+      ? h_flex().w_full().gap(8).pt(4)
+        .child(this.button(t, "prc-verify-no", s.verify_manual, (cx) => { h.skipVerify(key); cx.notify(); }, { grow: true }))
+        .child(this.button(t, "prc-verify-yes", s.verify_run(this.verifyLimit()), (cx) => cx.spawn(async (cx) => { await h.startVerify(key); cx.notify(); }),
+          { kind: "accent", grow: true, tooltip: s.verify_run_hint }))
+      : null;
+    return this.section(t, s.checks_title(attention.length, checks.length), v_flex().w_full().p(10).gap(2).rounded(8).border_1().border_color(t.border).bg(alpha(t.foreground, "05"))
+      .children(attention.map(row))
+      .when(Boolean(fineLine), (el) => el.child(fineLine))
+      .when(showFine, (el) => el.children(fine.map(row)))
+      .when(Boolean(busy), (el) => el.child(div().pt(4).text_size(this.s.small).text_color(t.running).child(busy).loop("opacity", { from: 0.5, to: 1, period: 1400 })))
+      .when(Boolean(r.checksError) && !busy, (el) => el.child(h_flex().w_full().gap(8).pt(4).items_center()
+        .child(div().flex_1().min_w(0).text_size(this.s.small).text_color(t.error).child(r.checksError))
+        .when(r.checksErrorKind === "budget", (e) => e.child(this.settingsLink(t, "prc-checks-settings")))))
+      .when(Boolean(search), (el) => el.child(h_flex().w_full().pt(4).gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(this.s.small).text_color(t.muted).child(s.checks_not_searched))
+        .child(search)))
+      .when(Boolean(actions), (el) => el.child(div().pt(2).text_size(this.s.small).text_color(t.muted).child(s.verify_question(open.length))).child(actions)));
+  }
+
   recommendation(t, entry) {
     const r = entry.review, s = this.t;
     let color = t.muted, text = s.rec_none;
@@ -1252,9 +1477,13 @@ export default class PrCenter extends View {
     if (running) { color = t.running; text = s.rec_reviewing; }
     else if (r) { color = r.approvable ? t.success : t.attention; text = r.approvable ? s.rec_approvable : s.rec_changes; }
     // One line on how the review came about, and "Re-run" beside it.
+    // An agent that reports no cost (Codex, a custom command) says so: no amount is not "free".
     const meta = r && !running ? [s.reviewed_ago(core.ago(r.at), r.cost ? r.cost.toFixed(2) : null, r.model, r.agent),
+      typeof r.cost !== "number" ? s.cost_unreported : null,
       r.followup ? s.followup_meta(r.followup.since.slice(0, 7), r.followup.interdiff === "yes") : null,
-      r.checkout ? s.context_used_repo : s.context_used_diff, r.instructions?.standing ? s.instr_used : null].filter(Boolean).join(" · ") : null;
+      r.verifyCost ? s.verify_spent(r.verifyCost.toFixed(2)) : r.verifyCostUnknown ? s.verify_cost_unreported : null, r.guides ? s.guides_used(r.guides.docs, r.guides.skills) : null,
+      r.threads ? s.threads_known(r.threads) : null,
+      r.instructions?.standing ? s.instr_used : null].filter(Boolean).join(" · ") : null;
     const box = v_flex().w_full().p(10).gap(4).rounded(8).bg(alpha(color, "14")).border_1().border_color(alpha(color, "55"))
       .child(div().text_color(color).font_semibold().text_size(this.s.body).child(`${running ? "•" : r?.approvable ? "✓" : r ? "✎" : "•"} ${text}`))
       .when(entry.status === STATUS.REVIEWING, (el) => el.child(div().text_size(this.s.small).text_color(t.muted).child(s.reviewing_hint(entry.job?.agent ?? core.agentLabel(this.hub.config)))))
@@ -1290,19 +1519,37 @@ export default class PrCenter extends View {
         .child(div().flex_none().w(96).child(this.button(t, `${id}-save`, this.t.save, (cx) => this.saveEdit(cx), { kind: "accent" }))));
   }
 
+  statusPill(t, c) {
+    const s = this.t;
+    const pill = (id, color, label, tip, strong = false) => div().id(`prc-status-${id}-${c.id}`).flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold()
+      .text_color(color).bg(alpha(color, "1a")).when(strong, (el) => el.border_1().border_color(alpha(color, "59"))).tooltip(tip).child(label);
+    const extra = [c.discussed ? s.discussed_hint(c.discussed.author, c.discussed.line) : null,
+      c.basis === "assumption" && !c.refuted ? s.basis_assumption_hint : null].filter(Boolean).join(" ");
+    if (c.refuted) return pill("refuted", t.muted, s.refuted, [c.refuted.note ? `${s.refuted_hint} ${c.refuted.note}` : s.refuted_hint, extra].filter(Boolean).join(" "));
+    if (c.discussed) {
+      return pill("discussed", t.info, s.discussed(c.discussed.author), extra)
+        .when(Boolean(c.discussed.url), (e) => e.cursor_pointer().hover((st) => st.bg(alpha(t.info, "33"))).on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); this.hub.openUrl(c.discussed.url); }));
+    }
+    if (c.basis === "assumption") return pill("basis", t.attention, s.basis_assumption, s.basis_assumption_hint, true);
+    if (c.basis === "verified") return pill("basis", t.success, s.basis_verified, s.basis_verified_hint);
+    return null;
+  }
+
   commentItem(t, entry, c, i, diff) {
     const on = Boolean(entry.review.selected?.[c.id]);
     const focused = i === this.commentCursor && this.focused;
     const editing = this.editing?.key === entry.key && this.editing.id === c.id;
     const sev = { critical: t.error, major: t.attention, minor: t.info, nit: t.dim }[c.severity] ?? t.muted;
     const lines = c.anchored ? core.snippetAt(diff, c.path, c.line) : [];
+    const status = this.statusPill(t, c);
     const box = div().flex_none().mt(2).w(16).h(16).rounded(3).flex().items_center().justify_center().text_size(this.s.tiny)
       .border_1().border_color(on ? t.accent : t.strong_border).bg(on ? t.accent : CLEAR).text_color(t.accent_fg)
       .child(on ? "✓" : "");
     // An unticked card keeps its contrast: only the box, the border and the text color say "off".
     return h_flex().id(`prc-c-${c.id}`).w_full().p(8).gap(8).items_start().rounded(7)
       .border_1().border_color(focused ? t.focus : t.border).when(!on, (el) => el.bg(alpha(t.foreground, "06")))
-      .accessibility_label(`${c.id}, ${this.t.severity[c.severity]}, ${c.path}${c.line ? `:${c.line}` : ""}: ${on ? this.t.on : this.t.off}`)
+      .accessibility_label(`${c.id}, ${this.t.severity[c.severity]}${c.discussed ? `, ${this.t.discussed(c.discussed.author)}` : ""}${c.refuted ? `, ${this.t.refuted}` : ""}${c.basis === "assumption" ? `, ${this.t.basis_assumption}` : c.basis === "verified" ? `, ${this.t.basis_verified}` : ""}, ${c.path}${c.line ? `:${c.line}` : ""}: ${on ? this.t.on : this.t.off}`)
       .when(!editing, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => {
           // Selecting text in the card is no tick.
@@ -1316,6 +1563,10 @@ export default class PrCenter extends View {
           .child(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold().text_color(sev).bg(alpha(sev, "1f")).child(this.t.severity[c.severity]))
           .when(c.source === "chat" || Boolean(c.edited), (el) => el.child(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold()
             .text_color(t.accent).bg(alpha(t.accent, "1f")).child(c.source === "chat" ? this.t.comment_new : this.t.comment_edited)))
+          // One status pill, the one that matters most: a check found no issue, an open thread
+          // has the point (a click opens it), or what the comment rests on (checked, or a guess
+          // about code the agent did not see). The tooltip says the rest.
+          .when(Boolean(status), (el) => el.child(status))
           .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).font_family(settings().font_family ?? "JetBrains Mono")
             .child(`${shortPath(c.path)}${c.line ? `:${c.line}` : ""}`))
           .when(!editing, (el) => el.child(this.textLinks(t, [[`prc-edit-${c.id}`, this.t.edit, (cx) => this.startEdit(entry.key, c.id, c.body, cx)]]))))
@@ -1435,7 +1686,8 @@ export default class PrCenter extends View {
     blocks.push(v_flex().w_full().gap(5)
       // The PR's own identity line, with its link to GitHub: it belongs to the PR, not to the
       // panel's navigation in the header.
-      .child(h_flex().gap(6).items_center().child(this.reasonPill(t, entry, p))
+      // The PR's state is in the header and the recommendation box; the reason in words below.
+      .child(h_flex().gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(this.s.small).text_color(t.muted).child(`${pr.repo}#${pr.number}`))
         .child(this.navPill(t, "prc-open", this.width === null || this.width >= GITHUB_LABEL_FROM ? this.t.github : null,
           "external", this.t.open_github, () => this.hub.openUrl(pr.url), { iconAfter: true })))
@@ -1449,9 +1701,15 @@ export default class PrCenter extends View {
         .child(div().text_color(t.dim).child(s.meta_files(pr.changedFiles))))
       .when(Boolean(doneText), (el) => el.child(div().text_size(this.s.small).text_color(t.success).child(doneText))));
     blocks.push(this.recommendation(t, entry));
+    if (r?.checks?.length && entry.status !== STATUS.REVIEWING) blocks.push(this.checksCard(t, entry));
     const alert = (color, text, id) => div().w_full().p(8).rounded(7).bg(alpha(color, "1a")).child(this.copyable(id, text, this.s.small, color));
     if (r?.stale) blocks.push(alert(t.attention, s.stale, "prc-alert-stale"));
-    if (entry.error) blocks.push(alert(t.error, entry.error.message, "prc-alert-error"));
+    if (entry.error) {
+      blocks.push(entry.error.kind === "budget"
+        ? v_flex().w_full().p(8).gap(4).rounded(7).bg(alpha(t.error, "1a")).child(this.copyable("prc-alert-error", entry.error.message, this.s.small, t.error))
+          .child(h_flex().w_full().justify_end().child(this.settingsLink(t, "prc-alert-settings")))
+        : alert(t.error, entry.error.message, "prc-alert-error"));
+    }
     if (entry.postError) blocks.push(v_flex().w_full().p(8).gap(3).rounded(7).bg(alpha(t.error, "1a")).border_1().border_color(alpha(t.error, "55"))
       .child(div().text_size(this.s.small).font_semibold().text_color(t.error).child(`${s.post_failed(entry.postError.kind)} · ${core.ago(entry.postError.at)}`))
       .child(this.copyable("prc-post-error", entry.postError.message, this.s.small, t.error)));
@@ -1507,7 +1765,8 @@ export default class PrCenter extends View {
         .child(mine || m.error ? this.copyable(`prc-chat-${entry.key}-${i}-text`, m.text, this.s.text, m.error ? t.error : t.foreground)
           : this.rich(t, `prc-chat-${entry.key}-${i}`, m.text, this.s.text))
         .when(Boolean(m.changes), (el) => el.child(div().text_size(this.s.small).font_semibold().text_color(t.success)
-          .child(s.chat_changes(m.changes.added, m.changes.updated))));
+          .child(s.chat_changes(m.changes.added, m.changes.updated))))
+        .when(Boolean(m.error) && m.kind === "budget", (el) => el.child(h_flex().w_full().justify_end().child(this.settingsLink(t, `prc-chat-settings-${i}`))));
     };
     const busy = Boolean(entry.asking);
     return this.section(t, s.chat_title(agent), v_flex().w_full().gap(7)
@@ -1564,9 +1823,43 @@ export default class PrCenter extends View {
         .when(Boolean(o.meta), (el) => el.child(div().flex_none().text_size(this.s.small).text_color(o.warn ? t.attention : t.dim).child(o.meta)))));
   }
 
-  settingRow(t, title, control, hint) {
+  // A setting's title, with an ⓘ when there is more to say: the details and the setting's
+  // config.json key in its tooltip, so whoever edits the file finds the name.
+  // A click on the ⓘ opens the details under the setting (settingInfo), a second closes them: a
+  // hover tooltip is too late and too narrow for a paragraph.
+  settingTitle(t, title, o = {}) {
+    const id = o.key ?? title;
+    const has = Boolean(o.info || o.key);
+    const open = this.openInfo.has(id);
+    return h_flex().flex_1().min_w(0).gap(5).items_center()
+      .child(div().min_w(0).truncate().text_size(this.s.small).font_semibold().text_color(t.dim).child(title.toUpperCase()))
+      .when(has, (el) => el.child(div().id(`set-info-${id}`).flex_none().p(2).rounded(4).cursor_pointer()
+        .text_color(open ? t.accent : t.dim).when(open, (e) => e.bg(alpha(t.accent, "1f")))
+        .hover((st) => st.text_color(t.foreground).bg(t.hover))
+        .tooltip(open ? this.t.info_close : this.t.info_open).accessibility_label(`${title}: ${open ? this.t.info_close : this.t.info_open}`)
+        .on_mouse_down("left", stop)
+        .on_click((_e, cx) => { cx.stop_propagation(); if (open) this.openInfo.delete(id); else this.openInfo.add(id); cx.notify(); })
+        .child(svg(icon("help")).size(this.s.small))));
+  }
+
+  // The details of a setting whose ⓘ is open: the text, and its key in config.json.
+  settingInfo(t, title, o = {}) {
+    const id = o.key ?? title;
+    if (!this.openInfo.has(id) || !(o.info || o.key)) return null;
+    return v_flex().w_full().p(8).gap(5).rounded(7).bg(alpha(t.accent, "0f")).border_1().border_color(alpha(t.accent, "33"))
+      .when(Boolean(o.info), (el) => el.children(String(o.info).split("\n").filter(Boolean)
+        .map((line) => div().w_full().text_size(this.s.small).text_color(t.muted).child(line))))
+      .when(Boolean(o.key), (el) => el.child(h_flex().gap(6).items_center().text_size(this.s.small)
+        .child(div().text_color(t.dim).child("config.json"))
+        .child(div().px(5).rounded(4).bg(alpha(t.foreground, "10")).font_family(settings().font_family ?? "JetBrains Mono").text_color(t.foreground).child(o.key))));
+  }
+
+  // o: { key, info } for the title's ⓘ (settingTitle). The hint below stays one short line.
+  settingRow(t, title, control, hint, o = {}) {
+    const info = this.settingInfo(t, title, o);
     return v_flex().w_full().gap(7)
-      .child(div().text_size(this.s.small).font_semibold().text_color(t.dim).child(title.toUpperCase()))
+      .child(this.settingTitle(t, title, o))
+      .when(Boolean(info), (el) => el.child(info))
       .child(control)
       .when(Boolean(hint), (el) => el.children(String(hint).split("\n").map((line) => div().text_size(this.s.small).text_color(t.dim).child(line))));
   }
@@ -1611,6 +1904,33 @@ export default class PrCenter extends View {
     return v_flex().w_full().gap(1).p(4).rounded(8).border_1().border_color(t.border).children(out);
   }
 
+  // Review and check, side by side: the two kinds of run the automation and cost settings are
+  // about. A review writes the findings from the diff; a check looks into the repository for the
+  // few a free search could not settle.
+  reviewVsCheck(t) {
+    const s = this.t;
+    const item = (name, text) => h_flex().w_full().gap(8).items_start()
+      .child(div().flex_none().w(70).text_size(this.s.small).font_semibold().text_color(t.foreground).child(name))
+      .child(div().flex_1().min_w(0).text_size(this.s.small).text_color(t.muted).child(text));
+    return v_flex().w_full().p(8).gap(6).rounded(7).bg(alpha(t.foreground, "06")).border_1().border_color(t.border)
+      .child(item(s.explain_review, s.explain_review_text))
+      .child(item(s.explain_search, s.explain_search_text))
+      .child(item(s.explain_check, s.explain_check_text));
+  }
+
+  // What the agent's runs cost in the last 7 days (state.json `costs`), by kind; runs whose agent
+  // reported no cost are counted apart, so the sum does not look smaller than it is.
+  spendLine(t) {
+    const sum = core.costSummary(this.hub.state.costs);
+    const s = this.t;
+    if (!sum.runs) return div().text_size(this.s.text).text_color(t.muted).child(s.spend_none);
+    const parts = [sum.review ? s.spend_reviews(sum.review) : null, sum.check ? s.spend_checks(sum.check) : null, sum.question ? s.spend_questions(sum.question) : null].filter(Boolean);
+    return h_flex().w_full().gap(8).items_center().flex_wrap()
+      .child(div().text_size(this.s.body).font_semibold().text_color(t.foreground).child(`$${sum.total.toFixed(2)}`))
+      .child(div().text_size(this.s.text).text_color(t.muted).child(parts.join(" · ")))
+      .when(sum.unknown > 0, (el) => el.child(div().text_size(this.s.small).text_color(t.dim).child(s.spend_unknown(sum.unknown))));
+  }
+
   // A − value + stepper for the panel's text size.
   fontStepper(t) {
     const at = this.hub.config.font_size_offset;
@@ -1643,7 +1963,7 @@ export default class PrCenter extends View {
     const models = (c.agent === "claude" ? core.MODELS : core.MODELS.slice(0, 1)).map((m) => ({ label: m.label, on: m.id === current, pick: () => set({ [modelKey]: m.id }) }));
     if (current && !models.some((m) => m.on)) models.push({ label: current, on: true, pick: () => {} });
 
-    // The cost limit per Claude run, for reviews and questions on the diff only.
+    // The cost limit per Claude run, for reviews and questions (checks have their own).
     const dollars = (v) => `$${Number.isInteger(v) ? v : v.toFixed(2)}`;
     const budgets = core.COST_LIMITS.map((v) => ({ label: v ? dollars(v) : s.budget_none, on: c.max_review_cost_usd === v, pick: () => set({ max_review_cost_usd: v }) }));
     if (!budgets.some((b) => b.on)) budgets.splice(budgets.length - 1, 0, { label: dollars(c.max_review_cost_usd), on: true, pick: () => {} });
@@ -1682,37 +2002,77 @@ export default class PrCenter extends View {
 
     const group = (title) => div().w_full().pt(4).pb(2).border_b(1).border_color(t.border)
       .text_size(this.s.title).font_semibold().text_color(t.foreground).child(title);
-    // Herdr's settings put the person's own and most-used choices first; the long repository
-    // list goes last so nothing hides below it.
+    const claude = c.agent === "claude";
+    const switchSet = (id, label, key, hint, info = null) => this.switchRow(t, id, label, Boolean(c[key]), () => set({ [key]: !c[key] }), hint, { key, info });
+    const limitChips = (prefix, key, options) => chips(prefix, [...options, ...(options.includes(c[key]) ? [] : [c[key]])].map((v) => ({
+      label: v ? dollars(v) : s.budget_none, on: c[key] === v, pick: () => set({ [key]: v }),
+    })));
+    // The model of a check in the repository: searching and reading rarely needs the strongest.
+    const verifyModels = [{ id: "", label: s.set_verify_model_same }, ...core.MODELS.filter((m) => m.id)].map((m) => ({
+      label: m.label, on: (c.verify_model || "") === m.id, pick: () => set({ verify_model: m.id }),
+    }));
+    const parallel = [1, 2, 3, 4, ...([1, 2, 3, 4].includes(c.max_parallel_reviews) ? [] : [c.max_parallel_reviews])].map((n) => ({
+      label: String(n), on: c.max_parallel_reviews === n, pick: () => set({ max_parallel_reviews: n }),
+    }));
+    const advanced = core.advancedChanges(c);
+    const mono = settings().font_family ?? "JetBrains Mono";
+    const show = (v) => { const j = JSON.stringify(v); return j.length > 60 ? `${j.slice(0, 59)}…` : j; };
+    const verifyInfo = s.set_verify_hint(this.verifyLimit(), claude ? core.modelLabel(c.verify_model || c.claude_model) : null)
+      + (c.verify_auto && !core.verifyLimited(c) ? `\n\n${s.verify_auto_unlimited}` : "");
+    // Ordered by what the person wants done: who reviews and how, what happens by itself, what
+    // it may cost, whether toasts interrupt; then the panel and where PRs come from (the long
+    // repository list last), then what config.json changes beyond this page.
     const content = v_flex().w_full().p(14).gap(16)
       .when(warnings.length > 0, (el) => el.child(v_flex().w_full().p(8).gap(3).rounded(7).bg(alpha(t.attention, "1a"))
         .border_1().border_color(alpha(t.attention, "55")).text_size(this.s.small).text_color(t.attention)
         .child(div().font_semibold().child(s.config_warnings(warnings.length)))
         .children(warnings.map((w) => div().child(w)))))
-      .child(group(s.group_agent))
-      .child(this.settingRow(t, s.set_agent, chips("set-agent", agents), h.agents ? s.set_agent_safety(c.agent, c.review_context === "repo") : s.set_agent_checking))
-      .when(Boolean(modelKey), (el) => el.child(this.settingRow(t, s.set_model, chips("set-model", models), c.agent === "claude" ? null : s.set_model_other(modelKey))))
-      .child(this.settingRow(t, s.set_context, chips("set-context", [
-        { label: s.context_repo, on: c.review_context === "repo", pick: () => set({ review_context: "repo" }) },
-        { label: s.context_diff, on: c.review_context === "diff", pick: () => set({ review_context: "diff" }) },
-      ]), c.review_context === "repo" ? s.set_context_repo_hint : s.set_context_diff_hint))
-      .when(c.agent === "claude", (el) => el.child(this.settingRow(t, s.set_budget, chips("set-budget", budgets),
-        c.review_context === "repo" ? s.set_budget_repo_hint : s.set_budget_hint)))
-      .child(this.settingRow(t, s.set_instructions, this.field(t, "prc-instr", this.standingArea), instrHint))
-      .child(this.switchRow(t, "set-auto", s.set_auto_review, c.auto_review, () => set({ auto_review: !c.auto_review }), s.set_auto_review_hint))
+      .child(group(s.group_review))
+      .child(this.settingRow(t, s.set_agent, chips("set-agent", agents), h.agents ? s.set_agent_short(c.agent) : s.set_agent_checking,
+        { key: "agent", info: h.agents ? s.set_agent_safety(c.agent, true) : null }))
+      .when(Boolean(modelKey), (el) => el.child(this.settingRow(t, s.set_model, chips("set-model", models), claude ? null : s.set_model_other(modelKey), { key: modelKey })))
+      .child(this.settingRow(t, s.set_instructions, this.field(t, "prc-instr", this.standingArea), instrHint, { key: "review_instructions", info: s.set_instructions_info }))
+      .child(switchSet("set-guides", s.set_repo_guides, "repo_guides", s.set_repo_guides_short, s.set_repo_guides_hint))
+      .child(group(s.group_automation))
+      .child(this.reviewVsCheck(t))
+      .child(switchSet("set-auto", s.set_auto_review, "auto_review", s.set_auto_review_hint))
+      .child(this.settingRow(t, s.set_verify, chips("set-verify", [
+        { label: s.verify_ask, on: !c.verify_auto, pick: () => set({ verify_auto: false }) },
+        { label: s.verify_always, on: c.verify_auto, pick: () => set({ verify_auto: true }) },
+      ]), c.verify_auto && !core.verifyLimited(c) ? s.verify_auto_unlimited : s.set_verify_short, { key: "verify_auto", info: verifyInfo }))
+      .child(this.settingRow(t, s.set_parallel, chips("set-parallel", parallel), s.set_parallel_hint, { key: "max_parallel_reviews" }))
+      .child(group(s.group_costs))
+      .child(this.settingRow(t, s.set_spend, this.spendLine(t), null))
+      .when(claude, (el) => el
+        .child(this.settingRow(t, s.set_budget, chips("set-budget", budgets), s.set_budget_hint, { key: "max_review_cost_usd" }))
+        .child(this.settingRow(t, s.set_verify_limit, limitChips("set-verify-limit", "verify_cost_usd", core.VERIFY_LIMITS), s.set_verify_limit_short,
+          { key: "verify_cost_usd", info: s.set_verify_limit_hint }))
+        .child(this.settingRow(t, s.set_verify_model, chips("set-verify-model", verifyModels), s.set_verify_model_hint, { key: "verify_model" })))
+      .when(!claude, (el) => el.child(div().text_size(this.s.small).text_color(t.dim).child(s.costs_not_claude)))
+      .child(group(s.group_notifications))
+      .child(switchSet("set-toasts", s.set_notifications, "notifications", s.set_notifications_hint))
       .child(group(s.group_panel))
-      .child(this.settingRow(t, s.set_language, chips("set-lang", languages)))
-      .child(this.settingRow(t, s.set_font, this.fontStepper(t), s.set_font_hint))
+      .child(this.settingRow(t, s.set_language, chips("set-lang", languages), null, { key: "ui_language" }))
+      .child(this.settingRow(t, s.set_font, this.fontStepper(t), s.set_font_hint, { key: "font_size_offset" }))
       .child(this.settingRow(t, s.set_setup, this.rechecking ? this.progress(t, "set-setup-busy", s.setup_checking, t.info)
         : this.button(t, "set-setup", s.set_setup_check, (cx) => this.checkSetup(cx)), s.set_setup_hint))
       .child(group(s.group_sources))
       .child(this.settingRow(t, s.set_hosts, detected.length ? this.checklist(t, "set-host", hosts) : div().text_size(this.s.text).text_color(t.muted).child(searched.join(", ")),
-        [s.set_hosts_hint, ...broken.map((x) => s.set_host_broken(x.host))].join("\n")))
-      .when(company.length > 0, (el) => el.child(this.settingRow(t, s.set_consent, this.checklist(t, "set-consent", consent), s.set_consent_hint)))
-      .child(this.settingRow(t, s.set_repos, this.repoList(t), [s.set_repos_hint, c.repos.length ? s.set_repos_limited(c.repos.join(", ")) : null].filter(Boolean).join("\n")))
-      .child(h_flex().w_full().pt(4).gap(8).items_center()
-        .child(div().flex_1().text_size(this.s.small).text_color(t.dim).child(s.edit_config_hint))
-        .child(this.textButton(t, "set-edit", s.edit_config, () => h.openConfig(), { compact: true })));
+        broken.map((x) => s.set_host_broken(x.host)).join("\n") || null, { key: "github_hosts", info: s.set_hosts_hint }))
+      .when(company.length > 0, (el) => el.child(this.settingRow(t, s.set_consent, this.checklist(t, "set-consent", consent), s.set_consent_short,
+        { key: "review_hosts", info: s.set_consent_hint })))
+      .child(this.settingRow(t, s.set_repos, this.repoList(t), c.repos.length ? s.set_repos_limited(c.repos.join(", ")) : s.set_repos_short,
+        { key: "ignore_repos", info: s.set_repos_hint }))
+      .child(group(s.group_advanced))
+      .child(v_flex().w_full().gap(6)
+        .child(div().text_size(this.s.small).text_color(t.dim).child(advanced.length ? s.advanced_changed(advanced.length) : s.advanced_none))
+        .when(advanced.length > 0, (el) => el.child(v_flex().w_full().gap(2).p(8).rounded(7).border_1().border_color(t.border).bg(alpha(t.foreground, "05"))
+          .children(advanced.map(([k, v]) => h_flex().w_full().gap(8).font_family(mono).text_size(this.s.small)
+            .child(div().flex_none().text_color(t.muted).child(k))
+            .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(show(v)))))))
+        .child(h_flex().w_full().gap(8).items_center()
+          .child(div().flex_1().text_size(this.s.small).text_color(t.dim).child(s.edit_config_hint))
+          .child(this.textButton(t, "set-edit", s.edit_config, () => h.openConfig(), { compact: true }))));
     return v_flex().flex_1().min_h(0)
       .child(div().flex_1().min_h(0).relative()
         .child(v_flex().id("prc-settings-page").absolute().inset_0().overflow_y_scroll().child(content))
@@ -1720,7 +2080,8 @@ export default class PrCenter extends View {
   }
 
   // A yes/no setting: the label on the left, a switch on the right, a hint below.
-  switchRow(t, id, label, on, onToggle, hint = null) {
+  switchRow(t, id, label, on, onToggle, hint = null, o = {}) {
+    const info = this.settingInfo(t, label, o);
     const track = div().flex_none().w(30).h(17).rounded(9).p(2).flex().items_center()
       .when(on, (el) => el.justify_end()).bg(on ? t.accent : t.strong_border)
       .child(div().w(13).h(13).rounded(7).bg(on ? t.accent_fg : t.foreground));
@@ -1728,8 +2089,9 @@ export default class PrCenter extends View {
       .child(h_flex().id(id).w_full().gap(10).items_center().cursor_pointer().on_mouse_down("left", stop)
         .accessibility_label(`${label}: ${on ? this.t.on : this.t.off}`)
         .on_click((_e, cx) => { onToggle(); cx.notify(); })
-        .child(div().flex_1().text_size(this.s.small).font_semibold().text_color(t.dim).child(label.toUpperCase()))
+        .child(this.settingTitle(t, label, o))
         .child(track))
+      .when(Boolean(info), (el) => el.child(info))
       .when(Boolean(hint), (el) => el.child(div().text_size(this.s.small).text_color(t.dim).child(hint)));
   }
 
@@ -1750,6 +2112,8 @@ export default class PrCenter extends View {
   }
 
   draw(_cx) {
+    // Toasts stay away while this copy shows a PR or the settings (see Hub.working).
+    this.hub.viewing(this.copy, { page: this.page, collapsed: this.collapsed });
     this.seenRev = this.hub.rev;
     this.seenStamp = this.statusStamp();
     this.focused = this.handle.is_focused();
@@ -1777,6 +2141,11 @@ export default class PrCenter extends View {
       .when(Boolean(status) && !onboarding, (el) => el.child(status))
       .when(Boolean(warn), (el) => el.child(warn))
       .when(this.showKeys && this.page !== "settings", (el) => el.child(this.keyHelp(t)))
+      .when(this.page === "detail" && this.snoozeMenu === this.openKey && Boolean(this.hub.state.prs[this.openKey]), (el) => {
+        const entry = this.hub.state.prs[this.openKey];
+        const p = this.priorityFor(entry);
+        return this.canSnooze(p) ? el.child(this.snoozeBar(t, entry, p)) : el;
+      })
       .child(onboarding ? this.onboarding(t) : this.page === "detail" ? this.detail(t) : this.page === "settings" ? this.settingsPage(t) : this.list(t));
   }
 }

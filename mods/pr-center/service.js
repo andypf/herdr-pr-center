@@ -1,7 +1,7 @@
 // The PR Center's engine: config and state files, the GitHub poller, review jobs and
 // posting reviews. One Hub per source version is shared by every copy of the view; one copy at a
 // time leads (polls and watches jobs), the others only draw.
-import { exec, hc, knownAgents, readTextFile, writeTextFile, appHome, home, notify, setBadge, watchFolder, window as appWindow } from "herdr";
+import { exec, hc, knownAgents, readTextFile, writeTextFile, appHome, home, notify, setBadge, run, watchFolder, window as appWindow } from "herdr";
 import * as fs from "fs/promises";
 import * as core from "./core.js";
 import { strings } from "./strings.js";
@@ -19,6 +19,7 @@ const SETUP_CHECK_MS = 5000; // how often while a setup tab runs
 const BLOCKING = new Set(["agent", "agent_selected", "gh", "gh_old", "gh_login"]);
 const GH_TIMEOUT = { timeout: 30000 }; // a gh call on a dead network must not hang a button
 const MAX_BACKOFF = 16; // a rate-limited poll waits up to 16 intervals
+const LOGIN_FIX_MS = 5 * 60000; // after "Refresh login": quick polls this long
 const CLOSED_EVERY_MS = 5 * 60000; // how often closed PRs you were part of are looked for
 const CLOSED_OVERLAP_MS = 10 * 60000; // each look reaches back this far before the last one
 
@@ -42,6 +43,7 @@ class Hub {
       jobs: `${this.base}/jobs`,
       worker: `${appHome()}/mods/${core.MOD}/bin/review-worker.sh`,
       asker: `${appHome()}/mods/${core.MOD}/bin/ask-worker.sh`,
+      checkout: `${appHome()}/mods/${core.MOD}/bin/checkout.sh`,
     };
     this.config = core.normalizeConfig(null);
     this.state = core.emptyState();
@@ -78,6 +80,12 @@ class Hub {
     this.backoff = 1; // poll interval multiplier after GitHub rate limits
     this.toastKey = null; // the PR the last toast was about: clicking it opens that PR
     this.laneCache = null;
+    this.views = new Map(); // copy -> { page, collapsed, at }: see working
+    this.checking = new Set(); // keys whose checks are being searched (runChecks)
+    this.draftCount = 0; // drafts the last search found, shown or not
+    this.loginFixAt = 0; // when "Refresh login" was started
+    this.defaultBranches = new Map(); // repoId -> default branch (defaultBranch)
+    this.verifyStarting = new Set(); // keys whose check in the repository is starting (startVerify)
   }
 
   get t() { return strings(this.config.ui_language); }
@@ -236,7 +244,7 @@ class Hub {
     else if (this.ghOld) out.push("gh_old");
     else if (!(this.hosts ?? []).some((h) => h.ok)) out.push("gh_login");
     if (!this.tools.sh) out.push("sh");
-    if (!this.tools.git && c.review_context === "repo") out.push("git");
+    if (!this.tools.git) out.push("git");
     // The agent that reviews is the chosen one: another one being installed does not help.
     if (c.agent === "command") { if (!c.agent_command?.length) out.push("agent"); }
     else if (!Object.values(this.agents).some(Boolean)) out.push("agent");
@@ -458,7 +466,27 @@ class Hub {
     return false;
   }
 
-  release(copy) { if (this.leader === copy) this.leader = null; }
+  release(copy) { if (this.leader === copy) this.leader = null; this.views.delete(copy); }
+
+  // ---- Toasts ----
+
+  // What each shown copy shows (main.js reports it on every draw).
+  viewing(copy, view) { this.views.set(copy, { ...view, at: Date.now() }); }
+
+  // Someone works in the panel: the window is active and a copy shows a PR or the settings,
+  // expanded. A toast sits over the panel's bottom right, where its buttons are; the panel shows
+  // what the toast would say anyway (the list, the header's count, the Dock).
+  get working() {
+    if (appWindow()?.active === false) return false;
+    const now = Date.now();
+    return [...this.views.values()].some((v) => !v.collapsed && v.page !== "list" && now - v.at < 5 * 60000);
+  }
+
+  // Every toast of the panel: none while notifications are off or someone works in the panel.
+  toast(n) {
+    if (!this.config.notifications || this.working) return null;
+    return notify(n);
+  }
 
   // Called every second by every copy; only the leader works.
   tick(copy, cx) {
@@ -467,7 +495,7 @@ class Hub {
     if (!this.polling && now >= this.nextPollAt) cx.spawn(async () => this.poll());
     if (now >= this.nextJobCheckAt) {
       this.nextJobCheckAt = now + JOB_CHECK_MS;
-      if (Object.values(this.state.prs).some((e) => e.status === STATUS.REVIEWING || e.asking)) cx.spawn(async () => this.checkJobs());
+      if (Object.values(this.state.prs).some((e) => e.status === STATUS.REVIEWING || e.asking || e.verifying)) cx.spawn(async () => this.checkJobs());
     }
     if (now - this.detectedAt >= DETECT_MS) cx.spawn(async () => this.detect());
     else if (now < this.setupUntil && now - this.detectedAt >= SETUP_CHECK_MS) {
@@ -501,15 +529,23 @@ class Hub {
       }
       const hosts = core.searchHosts(this.config, this.hosts);
       const results = await Promise.all(hosts.map((host) => this.searchHost(host)));
-      const failedHosts = hosts.filter((_h, i) => results[i].error);
-      this.hostErrors = Object.fromEntries(hosts.map((h, i) => [h, results[i].error]).filter(([, e]) => e));
-      if (failedHosts.length === hosts.length) throw new Error(results.map((r, i) => `${hosts[i]}: ${r.error}`).join("; "));
+      const errorHosts = hosts.filter((_h, i) => results[i].error);
+      // A host whose answer had holes (SAML) updates what it returned and keeps the rest as it was.
+      const failedHosts = hosts.filter((_h, i) => results[i].error || results[i].partial);
+      // Which organizations hide them, from the PRs listed before that this answer lacks; a click
+      // on the line opens where to grant single sign-on.
+      const orgsOf = (i) => (results[i].partial?.saml ? core.hiddenOrgs(this.state, hosts[i], (results[i].seen ?? []).map((p) => p.key)) : []);
+      const orgs = hosts.map((_h, i) => orgsOf(i));
+      this.hostErrors = Object.fromEntries(hosts.map((h, i) => [h, results[i].error ?? (results[i].partial ? this.t.host_partial(results[i].partial.hidden, results[i].partial.saml, orgs[i]) : null)]).filter(([, e]) => e));
+      this.hostHints = Object.fromEntries(hosts.map((h, i) => [h, results[i].partial ? (results[i].partial.saml ? this.t.host_saml_fix(h, orgs[i]) : results[i].partial.message) : null]).filter(([, e]) => e));
+      this.hostFixUrls = Object.fromEntries(hosts.map((h, i) => [h, results[i].partial?.saml ? core.ssoUrl(h, orgs[i]) : null]).filter(([, u]) => u));
+      if (errorHosts.length === hosts.length) throw new Error(results.map((r, i) => `${hosts[i]}: ${r.error}`).join("; "));
       // The PRs you reviewed or commented on, where new commits came after you (GitHub no longer
       // asks you once you reviewed). A failed follow-up search keeps that host's follow-ups.
       const queries = core.followupQueries(this.config);
       const later = (await Promise.all(hosts.map((host, i) => (results[i].error ? [] : Promise.all(queries.map((q) => this.searchHost(host, q)))))))
-        .map((list) => ({ prs: list.flatMap((r) => r.prs ?? []), error: list.find((r) => r.error)?.error ?? null }));
-      const followupFailed = hosts.filter((_h, i) => later[i]?.error);
+        .map((list) => ({ prs: list.flatMap((r) => r.prs ?? []), error: list.find((r) => r.error)?.error ?? null, partial: list.some((r) => r.partial) }));
+      const followupFailed = hosts.filter((_h, i) => later[i]?.error || later[i]?.partial);
       for (const [i, r] of later.entries()) if (r.error) console.log(`${core.MOD}: follow-up search on ${hosts[i]} failed: ${r.error}`);
       // A rate limit on any host slows every poll down until a clean one.
       const limited = [...results, ...later].some((r) => core.rateLimited(r.error));
@@ -517,6 +553,8 @@ class Hub {
       const followups = later.flatMap((r, i) => core.followUps(r.prs ?? [], this.laneCtx.meOf(hosts[i])));
       const prs = core.withFollowUps(results.flatMap((r) => r.prs ?? []), followups);
       const seen = results.flatMap((r) => r.seen ?? r.prs ?? []);
+      // Drafts the search found, shown or not: the list's Drafts switch says how many.
+      this.draftCount = seen.filter((pr) => pr.isDraft).length;
       const session = await this.session();
       // Without the baseline, the very first poll would toast every open PR.
       const quiet = this.state.lastPollAt === null && !this.config.only_new_since_start;
@@ -535,7 +573,10 @@ class Hub {
       this.polling = false;
       // Hidden windows poll at a third of the pace: the Dock badge still follows.
       const slow = appWindow()?.visible === false ? 3 : 1;
-      this.nextPollAt = Date.now() + this.config.poll_interval_seconds * 1000 * slow * this.backoff;
+      // Right after "Refresh login" the next polls come quickly, so the PRs are back moments after
+      // the person granted access.
+      const fixing = Date.now() - this.loginFixAt < LOGIN_FIX_MS;
+      this.nextPollAt = Date.now() + (fixing ? 15000 : this.config.poll_interval_seconds * 1000 * slow * this.backoff);
       this.changed();
     }
   }
@@ -556,6 +597,9 @@ class Hub {
       if (!rich && base !== this.config.search_query) return { prs: [], seen: [] };
       const r = await exec(this.gh, core.searchArgs(this.config, host, plain, rich, base), { timeout: 60000 });
       if (r.code !== 0) {
+        // Some PRs hidden by an organization's SAML single sign-on: use the others, keep those.
+        const part = core.partialSearch(r.stdout);
+        if (part) return { ...core.searchResults(JSON.stringify({ data: part.data }), this.config, host), partial: part };
         let message = lastLine(r.stderr) || `gh exited with ${r.code}`;
         try { message = JSON.parse(r.stdout).errors?.map((e) => e.message).join("; ") || message; } catch { /* not JSON */ }
         if (rich && core.schemaRejected(message)) { this.basicHosts.add(host); return once(plain); }
@@ -628,8 +672,8 @@ class Hub {
     if (!this.config.notifications || !list.length) return;
     const t = this.t, action = { name: `${core.MOD}.closed` };
     const line = (c) => `${c.key}: ${c.title}`;
-    if (list.length === 1) notify({ title: t.toast_closed(list[0]), body: line(list[0]), level: list[0].merged ? "success" : "info", action });
-    else notify({ title: t.toast_closed_n(list.length), body: list.slice(0, 3).map(line).join("\n"), level: "info", action });
+    if (list.length === 1) this.toast({ title: t.toast_closed(list[0]), body: line(list[0]), level: list[0].merged ? "success" : "info", action });
+    else this.toast({ title: t.toast_closed_n(list.length), body: list.slice(0, 3).map(line).join("\n"), level: "info", action });
   }
 
   // Toasts only for what is worth an interruption: a new request asked of you (or your team, and
@@ -647,10 +691,10 @@ class Hub {
     const first = fresh[0] ?? updated[0];
     if (first) this.toastKey = first.key;
     if (fresh.length) {
-      notify({ title: t.toast_new_title(fresh.length), body: fresh.slice(0, 3).map((e) => `${e.key}: ${e.pr.title}`).join("\n"), level: "info", action });
+      this.toast({ title: t.toast_new_title(fresh.length), body: fresh.slice(0, 3).map((e) => `${e.key}: ${e.pr.title}`).join("\n"), level: "info", action });
     }
     if (updated.length) {
-      notify({ title: t.toast_updated_title, body: updated.slice(0, 3).map((e) => `${e.key}: ${e.pr.title}`).join("\n"), level: "info", action });
+      this.toast({ title: t.toast_updated_title, body: updated.slice(0, 3).map((e) => `${e.key}: ${e.pr.title}`).join("\n"), level: "info", action });
     }
   }
 
@@ -699,16 +743,15 @@ class Hub {
   // (previous.json, previous-paths.txt) and, when the branch only grew since, the changes since
   // (interdiff.patch) into the job folder. Returns what the review records about it, or null for
   // a first review. A lookup that fails makes a first review, not a failed one.
-  async followUpFiles(entry, dir) {
+  // `answer`: what reviewThreadsOf fetched (null when that failed).
+  async followUpFiles(entry, dir, answer) {
     const pr = entry.pr, host = pr.host ?? core.hostOf(pr.url);
     const me = this.laneCtx.meOf(host);
-    if (!me) return null;
-    const gh = (args) => exec(this.gh, args, { timeout: 30000 });
+    if (!me || !answer) return null;
+    const gh = (args) => exec(this.gh, args, GH_TIMEOUT);
     let previous;
     try {
-      const r = await gh(core.previousArgs(pr));
-      if (r.code !== 0) throw new Error(lastLine(r.stderr) || `gh exited with ${r.code}`);
-      previous = core.previousReview(r.stdout, me);
+      previous = core.previousReview(answer, me);
     } catch (e) {
       console.log(`${core.MOD}: ${entry.key}: earlier review not read, reviewing in full: ${e.message ?? e}`);
       return null;
@@ -730,6 +773,56 @@ class Hub {
     return { since: previous.since, sinceAt: previous.sinceAt, threads: previous.threads.length, interdiff };
   }
 
+  // Notes a run's cost (null: the agent reported none) for the settings' "last 7 days".
+  spend(kind, cost, key = null) {
+    this.setState({ ...this.state, costs: core.addCost(this.state.costs, { kind, cost, key }) });
+  }
+
+  // The repository's guides a review had (guides.found: "<guides> <skills>"); null without.
+  async guidesIn(dir) {
+    const [docs, skills] = String((await readMaybe(`${dir}/guides.found`)) ?? "").trim().split(/\s+/).map(Number);
+    return docs > 0 || skills > 0 ? { docs: docs || 0, skills: skills || 0 } : null;
+  }
+
+  // The open threads a review knew (threads.json in its folder); [] without.
+  async threadsIn(dir) {
+    try { const list = JSON.parse((await readMaybe(`${dir}/threads.json`)) || "[]"); return Array.isArray(list) ? list : []; }
+    catch { return []; }
+  }
+
+  // "Refresh login": `gh auth refresh -h <host>` in a new terminal tab, where its one-time code and
+  // the browser step can be seen (it cannot run in the background). The tab stays until Enter;
+  // meanwhile the panel polls every 15 s for a few minutes.
+  refreshLogin(host) {
+    const t = this.t;
+    const script = '"$0" auth refresh -h "$1"; s=$?; echo; if [ "$s" -eq 0 ]; then echo "$2"; else echo "$3 $s"; fi; printf "%s " "$4"; read -r _';
+    run("tab.new", { name: t.login_tab, folder: home(), focus: true,
+      argv: ["sh", "-c", script, this.gh, host, t.login_done, t.login_failed, t.login_close] });
+    this.loginFixAt = Date.now();
+    this.nextPollAt = Math.min(this.nextPollAt, Date.now() + 15000);
+    this.changed();
+  }
+
+  // A repository's default branch, asked once per session (it hardly ever changes).
+  async defaultBranch(pr) {
+    const id = core.repoId(pr);
+    if (this.defaultBranches.has(id)) return this.defaultBranches.get(id);
+    const r = await exec(this.gh, ["api", "--hostname", pr.host ?? core.hostOf(pr.url), `repos/${pr.repo}`, "--jq", ".default_branch"], GH_TIMEOUT).catch(() => null);
+    const branch = r?.code === 0 && /^[\w./-]+$/.test(r.stdout.trim()) ? r.stdout.trim() : null;
+    if (branch) this.defaultBranches.set(id, branch);
+    return branch;
+  }
+
+  // The PR's review threads in one GraphQL call (PREVIOUS_GRAPHQL): your earlier review for a
+  // follow-up, and everyone's open threads, so the agent does not say again what they raise.
+  // Null when the call fails: the review goes on without them.
+  async reviewThreadsOf(entry) {
+    const r = await exec(this.gh, core.previousArgs(entry.pr), GH_TIMEOUT).catch((e) => ({ code: 1, stderr: String(e) }));
+    if (r.code === 0) return r.stdout;
+    console.log(`${core.MOD}: ${entry.key}: review threads not read: ${lastLine(r.stderr) || `gh exited with ${r.code}`}`);
+    return null;
+  }
+
   async startReview(key) {
     const entry = this.state.prs[key];
     if (!entry || entry.status === STATUS.REVIEWING || this.busy[key]) return;
@@ -745,17 +838,29 @@ class Hub {
       const boundary = core.newBoundary();
       await writeTextFile(`${dir}/boundary`, boundary, null);
       const schema = `${dir}/schema.json`;
-      // With review_context "repo" the worker checks the PR's head out into <dir>/src and the
-      // agent may read it; a failed checkout falls back to the diff.
-      const clone = c.review_context === "repo" ? core.cloneUrl(entry.pr.url) : null;
-      const checkout = clone ? `${dir}/${core.CHECKOUT_DIR}` : null;
-      // Reviewed before, with commits since: a follow-up of that review (see followUpFiles).
-      const followup = await this.followUpFiles(entry, dir);
+      // A review runs on the diff alone: what it needs from the rest of the repository it asks
+      // for as checks (runChecks, startVerify), after it is done.
+      const clone = null;
+      const checkout = null;
+      // Reviewed before, with commits since: a follow-up of that review (see followUpFiles). The
+      // open threads (in a follow-up without yours, which come as the earlier review) go along.
+      const answer = await this.reviewThreadsOf(entry);
+      const followup = await this.followUpFiles(entry, dir, answer);
+      const me = this.laneCtx.meOf(entry.pr.host ?? core.hostOf(entry.pr.url));
+      const threads = answer ? core.openThreads(answer, { exclude: followup ? me : null }) : [];
+      if (threads.length) await writeTextFile(`${dir}/threads.json`, JSON.stringify(threads, null, 1), null);
+      // The repository's guides for agents, from its default branch (the worker fetches them):
+      // the branch a PR targets may be anyone's, the default one is the maintainers'. Unknown
+      // (the lookup failed): no guides rather than a guess.
+      const repoUrl = core.cloneUrl(entry.pr.url);
+      const branch = c.repo_guides && repoUrl ? await this.defaultBranch(entry.pr) : null;
+      const guides = Boolean(branch);
+      if (guides) await writeTextFile(`${dir}/guides.want`, `${repoUrl} ${branch}\n`, null);
       const reviewSchema = followup ? core.FOLLOWUP_SCHEMA : core.REVIEW_SCHEMA;
       const argv = core.agentArgv(c, schema, reviewSchema, checkout);
-      await writeTextFile(schema, JSON.stringify(reviewSchema, null, 2), null);
+      await writeTextFile(schema, JSON.stringify(core.schemaFor(c, reviewSchema), null, 2), null);
       await this.agentFiles(dir, checkout);
-      await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(c, template, checkout, boundary, Boolean(followup)), null);
+      await writeTextFile(`${dir}/instructions.md`, core.buildPrompt(c, template, checkout, boundary, Boolean(followup), threads.length > 0, guides), null);
       const worker = [this.paths.worker, dir, entry.pr.url, this.gh, String(Math.round(c.max_diff_kb * 1024)), clone ?? "-", ...argv];
       const terminal = await this.launch(dir, worker);
       const current = this.state.prs[key] ?? entry;
@@ -768,6 +873,7 @@ class Hub {
           agent: core.agentLabel(c), model: core.agentModel(c),
           instructions: { standing: Boolean(c.review_instructions.trim()) },
           followup,
+          threads: threads.length,
         },
       });
     } catch (e) {
@@ -835,11 +941,28 @@ class Hub {
     }
   }
 
+  // One check of the running jobs at a time: a second (the folder watcher and the timer can both
+  // ask while one awaits) would read the same finished job and count its cost twice. A call while
+  // one runs makes it go round once more instead.
   async checkJobs() {
+    if (this.checkingJobs) { this.jobsAgain = true; return; }
+    this.checkingJobs = true;
+    try {
+      do { this.jobsAgain = false; await this.checkJobsOnce(); } while (this.jobsAgain);
+    } finally {
+      this.checkingJobs = false;
+    }
+  }
+
+  async checkJobsOnce() {
     for (const entry of Object.values(this.state.prs)) {
       if (entry.asking) {
         try { await this.checkAsk(entry); }
         catch (e) { this.answer(entry.key, { error: String(e.message ?? e) }); }
+      }
+      if (entry.verifying) {
+        try { await this.checkVerify(entry); }
+        catch (e) { this.verified(entry.key, { error: String(e.message ?? e) }); }
       }
       if (entry.status !== STATUS.REVIEWING || !entry.job) continue;
       try { await this.checkJob(entry); }
@@ -848,8 +971,10 @@ class Hub {
   }
 
   // A failed run in words, when the agent said why (a cost or turn limit, its own error).
-  failureText(agent, failure) {
+  // `check`: a check in the repository, which has its own limit (verify_cost_usd).
+  failureText(agent, failure, check = false) {
     if (!failure) return null;
+    if (failure.kind === "budget" && check) return this.t.err_budget_check(failure.cost, this.config.verify_cost_usd);
     if (failure.kind === "budget") return this.t.err_budget(failure.cost, this.config.max_review_cost_usd);
     if (failure.kind === "turns") return this.t.err_turns(agent);
     if (failure.kind === "format") return this.t.err_format(agent, failure.cost);
@@ -880,12 +1005,18 @@ class Hub {
       const errFile = { gh_view: "gh-view.err", gh_diff: "gh-diff.err" }[reason] ?? "agent.err";
       const err = await readMaybe(`${dir}/${errFile}`);
       const out = reason ? "" : await readMaybe(`${dir}/agent.out`);
-      const failure = reason ? null : this.failureText(agent, core.agentFailure(out ?? ""));
+      const why = reason ? null : core.agentFailure(out ?? "");
+      const failure = this.failureText(agent, why);
       const message = failure ?? [reason ? this.t.err_worker[reason] : `${agent} exited with ${status}`, lastLine(err) || lastLine(out)].filter(Boolean).join(": ");
-      return this.failJob(entry.key, message);
+      // A run the agent stopped (its cost limit, its turns) cost what it says.
+      if (why) this.spend("review", why.cost ?? null, entry.key);
+      return this.failJob(entry.key, message, why?.kind ?? null);
     }
     const text = await readMaybe(`${dir}/agent.out`);
     let review, envelope = null;
+    // The agent ran: what it cost counts, whether or not its answer can be read.
+    const reviewCost = core.agentCost(text);
+    this.spend("review", reviewCost, entry.key);
     try {
       review = core.parseAgentOutput(text ?? "");
       try { envelope = JSON.parse(text); } catch { /* plain text answer */ }
@@ -893,7 +1024,9 @@ class Hub {
       return this.failJob(entry.key, `${this.t.err_parse(agent)}: ${e.message}`);
     }
     const diff = await readMaybe(`${dir}/diff.patch`);
-    const anchored = core.anchorComments(review, diff);
+    // A suggested comment on a point an open thread already raises is marked and not ticked.
+    const threads = await this.threadsIn(dir);
+    const anchored = core.markDiscussed(core.anchorComments(review, diff), threads);
     const pr = JSON.parse((await readMaybe(`${dir}/pr.json`)) || "{}");
     if (pr.body) this.bodies[entry.key] = pr.body;
     // Whether the agent could read the PR's files (questions about the review may too).
@@ -919,33 +1052,39 @@ class Hub {
       stale,
       checkout,
       boundary: entry.job.boundary ?? "",
-      cost: core.agentCost(text),
+      cost: reviewCost,
       agent: entry.job.agent ?? null,
       // Claude Code reports the models it used; the first is the one that answered.
       model: Object.keys(envelope?.modelUsage ?? {})[0] ?? entry.job.model ?? null,
       instructions: entry.job.instructions ?? null,
+      threads: threads.length,
+      guides: await this.guidesIn(dir),
       selected: core.initialSelection(anchored, this.config),
     };
     const next = stale ? STATUS.NEW_OR_UPDATED : review.approvable ? STATUS.READY_APPROVABLE : STATUS.READY_CHANGES_NEEDED;
     const old = current.review?.dir;
     // Questions belong to the review they asked about.
-    this.patchEntry(entry.key, { status: next, review: result, job: null, error: null, chat: [], asking: null });
+    if (current.verifying) this.killJob({ ...current.verifying, pidFile: `${current.verifying.name}.pid` });
+    this.patchEntry(entry.key, { status: next, review: result, job: null, error: null, chat: [], asking: null, verifying: null });
     if (old && old !== dir) this.removeDir(old);
+    // Checks outside the diff: the searches run at once, for free.
+    if (result.checks?.length) this.runChecks(entry.key).catch((e) => console.log(`${core.MOD}: ${entry.key}: checks failed: ${e}`));
     if (this.config.notifications) {
       this.toastKey = entry.key;
-      notify({ title: this.t.toast_review_done(review.approvable), body: `${entry.key}: ${current.pr.title}`, level: review.approvable ? "success" : "warning", action: { name: `${core.MOD}.show` } });
+      this.toast({ title: this.t.toast_review_done(review.approvable), body: `${entry.key}: ${current.pr.title}`, level: review.approvable ? "success" : "warning", action: { name: `${core.MOD}.show` } });
     }
   }
 
-  failJob(key, message) {
+  // `kind`: why the agent stopped, when it said ("budget": the panel offers the settings).
+  failJob(key, message, kind = null) {
     const entry = this.state.prs[key];
     if (!entry) return;
     // A failed re-review keeps the earlier result; a first review goes back to "new".
     const prev = entry.job?.prevStatus;
     const back = (entry.review || entry.done) && prev && prev !== STATUS.REVIEWING ? prev : STATUS.NEW_OR_UPDATED;
     const dir = entry.job?.dir;
-    this.patchEntry(key, { status: back, job: null, error: { message, at: Date.now(), oid: entry.job?.oid ?? entry.pr.headRefOid, dir } });
-    if (this.config.notifications) notify({ title: this.t.toast_review_failed, body: `${key}: ${message}`, level: "error" });
+    this.patchEntry(key, { status: back, job: null, error: { message, kind, at: Date.now(), oid: entry.job?.oid ?? entry.pr.headRefOid, dir } });
+    if (this.config.notifications) this.toast({ title: this.t.toast_review_failed, body: `${key}: ${message}`, level: "error" });
   }
 
   async killJob(job) {
@@ -970,6 +1109,7 @@ class Hub {
   dropJob(entry) {
     if (!entry) return;
     if (entry.asking) this.killJob(entry.asking);
+    if (entry.verifying) this.killJob({ ...entry.verifying, pidFile: `${entry.verifying.name}.pid` });
     if (entry.job?.dir) this.killJob(entry.job).then(() => this.removeDir(entry.job.dir));
     if (entry.review?.dir) this.removeDir(entry.review.dir);
     delete this.bodies[entry.key];
@@ -1074,7 +1214,6 @@ class Hub {
       const action = { approve: "approved", comment: "commented", request_changes: "changes_requested", draft: "drafted" }[kind];
       this.patchEntry(key, { status: STATUS.DONE, done: { action, at: Date.now(), oid: review.oid, comments: comments.length, folded }, error: null, postError: null });
       this.say(`${t.toast_posted(action)}: ${key}${folded ? ` · ${t.folded_note(folded)}` : ""}`, "success");
-      if (this.config.notifications) notify({ title: t.toast_posted(action), body: `${key}: ${entry.pr.title}`, level: "success" });
       // A pending review is finished on GitHub: open it there.
       if (kind === "draft") this.openUrl(`${entry.pr.url}/files`);
     } catch (e) {
@@ -1127,15 +1266,171 @@ class Hub {
       const diff = annotated && annotated.length > max ? `${annotated.slice(0, max)}\n[truncated]` : annotated;
       const checkout = entry.review.checkout ?? null;
       const boundary = entry.review.boundary || core.newBoundary();
-      await writeTextFile(`${dir}/${name}.prompt`, core.chatPrompt(c, { entry: this.state.prs[key], metadata, diff, question: text, checkout, boundary }), null);
+      const threads = await this.threadsIn(dir);
+      const guides = (await readMaybe(`${dir}/guides.prompt`)) ?? "";
+      await writeTextFile(`${dir}/${name}.prompt`, core.chatPrompt(c, { entry: this.state.prs[key], metadata, diff, question: text, checkout, boundary, threads, guides }), null);
       const schema = `${dir}/${name}.schema.json`;
-      await writeTextFile(schema, JSON.stringify(core.CHAT_SCHEMA, null, 2), null);
+      await writeTextFile(schema, JSON.stringify(core.schemaFor(c, core.CHAT_SCHEMA), null, 2), null);
       await this.agentFiles(dir, checkout);
       const terminal = await this.launch(dir, [this.paths.asker, dir, name, ...core.agentArgv(c, schema, core.CHAT_SCHEMA, checkout)]);
       this.patchEntry(key, { asking: { dir: `${dir}`, name, terminal, startedAt: Date.now(), agent: core.agentLabel(c) } });
     } catch (e) {
       this.answer(key, { error: String(e.message ?? e) });
     }
+  }
+
+  // ---- Checks outside the diff ----
+
+  // A review's checks: the PR's files are checked out once (bin/checkout.sh: no tokens, only
+  // time and disk), each open check's text is searched in them, and what a search settles changes
+  // the comments at once. What it leaves open waits for the person (startVerify, skipVerify), or
+  // goes to an agent at once with verify_auto.
+  async runChecks(key) {
+    const entry = this.state.prs[key];
+    const r = entry?.review;
+    if (!r?.checks?.length || !r.dir || this.checking.has(key)) return;
+    const dir = r.dir;
+    // Its own state, not `busy`: posting or another review stays possible meanwhile.
+    this.checking.add(key);
+    this.changed();
+    try {
+      const clone = core.cloneUrl(entry.pr.url);
+      // The commit the review saw (falling back to the PR's head, which checkout.sh records).
+      if (clone && (await readMaybe(`${dir}/checkout`))?.trim() !== "yes") {
+        await exec("sh", [this.paths.checkout, dir, entry.pr.url, this.gh, clone, r.oid ?? ""], { timeout: 300000 }).catch(() => null);
+      }
+      const src = `${dir}/${core.CHECKOUT_DIR}`;
+      const fail = (why) => this.patchEntry(key, (e) => (e.review?.dir === dir ? { review: { ...e.review, checksError: why, checksErrorKind: null } } : {}));
+      if ((await readMaybe(`${dir}/checkout`))?.trim() !== "yes") return fail(lastLine(await readMaybe(`${dir}/checkout.err`)) || this.t.err_checkout);
+      const diff = await readMaybe(`${dir}/diff.patch`);
+      const checks = [];
+      const decided = [];
+      for (const k of r.checks) {
+        if (k.status !== "open") { checks.push(k); continue; }
+        // Text files only (-I), a fixed string (-F), match counts per file (-c); the text is an
+        // argument, never part of the command. grep exits 1 for no match, 2 for an error: an
+        // error (or a timeout) leaves the check open instead of reading as "found nowhere".
+        const g = await exec("sh", ["-c", 'cd "$1" || exit 3; out=$(grep -rIcF -- "$2" . 2>/dev/null); s=$?; [ "$s" -le 1 ] || exit 2; printf "%s\\n" "$out" | grep -v ":0$" | head -n 500',
+          "sh", src, k.search], { timeout: 60000 }).catch(() => null);
+        if (!g || g.code !== 0) { checks.push(k); continue; }
+        const d = core.decideCheck(k, core.grepHits(g.stdout, "."), core.addedMatches(diff, k.search));
+        if (d.status !== "open") decided.push(d.id);
+        checks.push(d);
+      }
+      const failed = checks.filter((k, i) => k.status === "open" && r.checks[i].status === "open" && !k.hits).length;
+      let open = 0;
+      this.patchEntry(key, (e) => {
+        if (e.review?.dir !== dir) return {};
+        const review = core.applyChecks({ ...e.review, checks, checkout: src, checksError: failed ? this.t.err_search(failed) : null, checksErrorKind: null }, this.config, decided);
+        open = core.openChecks(review).length;
+        return { review };
+      });
+      // "Always" starts a check by itself only where its cost limit holds (Claude Code).
+      if (open && this.config.verify_auto && core.verifyLimited(this.config)) await this.startVerify(key);
+    } finally {
+      this.checking.delete(key);
+      this.changed();
+    }
+  }
+
+  // What a search could not settle, an agent checks in the repository: only the open checks, the
+  // comments they are about and the diff of their files, with its own model and cost limit
+  // (verify_model, verify_cost_usd). Started by the person ("Check in the repository"), or at once
+  // with verify_auto.
+  async startVerify(key) {
+    const entry = this.state.prs[key];
+    const r = entry?.review;
+    const open = core.openChecks(r);
+    // Taken at once, before any await: a second click must not start a second paid run.
+    if (!open.length || !r.checkout || entry.verifying || entry.asking || this.verifyStarting.has(key)) return;
+    this.verifyStarting.add(key);
+    this.changed();
+    const dir = r.dir, c = this.config;
+    const name = `verify-${Date.now()}`;
+    try {
+      const [annotated, guides] = await Promise.all([readMaybe(`${dir}/diff.annotated`), readMaybe(`${dir}/guides.prompt`)]);
+      await writeTextFile(`${dir}/${name}.prompt`, core.verifyPrompt(c, { entry, checks: open, diff: annotated ?? "", checkout: r.checkout, boundary: r.boundary ?? "", guides: guides ?? "" }), null);
+      const schema = `${dir}/${name}.schema.json`;
+      await writeTextFile(schema, JSON.stringify(core.schemaFor(c, core.VERIFY_SCHEMA), null, 2), null);
+      await this.agentFiles(dir, r.checkout);
+      const argv = core.agentArgv(c, schema, core.VERIFY_SCHEMA, r.checkout, { model: c.verify_model || null, budget: c.verify_cost_usd });
+      const terminal = await this.launch(dir, [this.paths.asker, dir, name, ...argv]);
+      this.patchEntry(key, { verifying: { dir, name, terminal, startedAt: Date.now(), agent: core.agentLabel(c), checks: open.map((k) => k.id) } });
+    } catch (e) {
+      this.patchEntry(key, (en) => (en.review ? { review: { ...en.review, checksError: String(e.message ?? e), checksErrorKind: null } } : {}));
+    } finally {
+      this.verifyStarting.delete(key);
+      this.changed();
+    }
+  }
+
+  // Puts a PR off for `days` (see core.snoozed): until then, or until new commits, it waits
+  // under "later" and counts nowhere.
+  snooze(key, days) {
+    this.patchEntry(key, (e) => ({ snooze: { until: Date.now() + days * 86400000, oid: e.pr.headRefOid, days } }));
+  }
+
+  unsnooze(key) { this.patchEntry(key, { snooze: null }); }
+
+  // The list's Drafts switch: shows or hides drafts (include_drafts) and polls at once.
+  async toggleDrafts() {
+    await this.setConfig({ include_drafts: !this.config.include_drafts });
+    this.refresh();
+  }
+
+  // "I'll check it myself": the open checks stay unanswered, their comments unverified (and
+  // unticked), and the panel stops offering the check.
+  skipVerify(key) {
+    this.patchEntry(key, (e) => e.review ? { review: { ...e.review, checks: (e.review.checks ?? []).map((k) => (k.status === "open" ? { ...k, status: "manual", by: "you" } : k)) } } : {});
+  }
+
+  async checkVerify(entry) {
+    const { dir, name, startedAt } = entry.verifying;
+    const code = await readMaybe(`${dir}/${name}.code`);
+    if (code === null || code.trim() === "") {
+      const age = Date.now() - startedAt;
+      if (age > this.config.review_timeout_minutes * 60000) {
+        await this.killJob({ ...entry.verifying, dir, pidFile: `${name}.pid` });
+        this.verified(entry.key, { error: this.t.err_timeout });
+      } else if (age > ORPHAN_GRACE_MS) {
+        const pid = (await readMaybe(`${dir}/${name}.pid`))?.trim();
+        const alive = pid && (await exec("kill", ["-0", pid]).catch(() => ({ code: 1 }))).code === 0;
+        if (!alive && !(await readMaybe(`${dir}/${name}.code`))) this.verified(entry.key, { error: "the agent stopped unexpectedly" });
+      }
+      return;
+    }
+    const out = await readMaybe(`${dir}/${name}.out`);
+    const cost = core.agentCost(out ?? "");
+    if (Number(code.trim()) !== 0) {
+      const why = core.agentFailure(out ?? "");
+      const failure = this.failureText(entry.verifying.agent, why, true);
+      const err = lastLine(await readMaybe(`${dir}/${name}.err`)) || lastLine(out);
+      return this.verified(entry.key, { error: failure ?? `${entry.verifying.agent} exited with ${code.trim()}${err ? `: ${err}` : ""}`, kind: why?.kind ?? null, cost: cost ?? why?.cost ?? null });
+    }
+    let reply;
+    try { reply = core.parseVerifyOutput(out ?? ""); } catch (e) { return this.verified(entry.key, { error: String(e.message ?? e), cost }); }
+    // An answer without a single verdict is no answer: the checks stay open, to try again.
+    if (!reply.results.length && !reply.new_comments.length) return this.verified(entry.key, { error: this.t.err_parse(entry.verifying.agent), cost });
+    const current = this.state.prs[entry.key];
+    // Answered for a review that was replaced meanwhile: nothing of it applies.
+    if (!current?.review || current.review.dir !== dir) { this.patchEntry(entry.key, { verifying: null }); return; }
+    const diff = await readMaybe(`${dir}/diff.patch`);
+    const { review, added } = core.applyVerify(current.review, reply, diff, this.config, await this.threadsIn(dir));
+    this.patchEntry(entry.key, { review });
+    this.verified(entry.key, { cost, added });
+  }
+
+  // A check in the repository ended: its cost joins the review's, a failure stays on the review
+  // (its checks stay open, so it can be tried again).
+  verified(key, { error = null, kind = null, cost = null, added = 0, ran = true } = {}) {
+    if (ran) this.spend("check", cost, key);
+    this.patchEntry(key, (e) => {
+      if (!e.review) return { verifying: null };
+      const spent = (e.review.verifyCost ?? 0) + (typeof cost === "number" ? cost : 0);
+      // A run that ended without a cost (the agent reports none) is not free: say so.
+      const unknown = Boolean(e.review.verifyCostUnknown) || (typeof cost !== "number" && !error);
+      return { verifying: null, review: { ...e.review, verifyCost: spent || null, verifyCostUnknown: unknown, checksError: error, checksErrorKind: error ? kind : null, verifyAdded: (e.review.verifyAdded ?? 0) + added } };
+    });
   }
 
   async checkAsk(entry) {
@@ -1154,12 +1449,18 @@ class Hub {
       return;
     }
     const out = await readMaybe(`${dir}/${name}.out`);
+    // Once per run that got as far as the agent (it wrote something): answered, stopped or not
+    // readable, it may have cost.
+    const asked = core.agentCost(out ?? "");
     if (Number(code.trim()) !== 0) {
-      const failure = this.failureText(entry.asking.agent, core.agentFailure(out ?? ""));
-      if (failure) return this.answer(entry.key, { error: failure });
+      const why = core.agentFailure(out ?? "");
+      if (why || out?.trim()) this.spend("question", asked ?? why?.cost ?? null, entry.key);
+      const failure = this.failureText(entry.asking.agent, why);
+      if (failure) return this.answer(entry.key, { error: failure, kind: why.kind });
       const err = lastLine(await readMaybe(`${dir}/${name}.err`)) || lastLine(out);
       return this.answer(entry.key, { error: `${entry.asking.agent} exited with ${code.trim()}${err ? `: ${err}` : ""}` });
     }
+    this.spend("question", asked, entry.key);
     let reply;
     try { reply = core.parseChatOutput(out ?? ""); } catch (e) { return this.answer(entry.key, { error: String(e.message ?? e) }); }
     // New and reworded comments go into the review's suggestions, anchored against the diff.
@@ -1167,20 +1468,20 @@ class Hub {
     const current = this.state.prs[entry.key];
     if (current?.review && (reply.new_comments.length || reply.updated_comments.length)) {
       const diff = await readMaybe(`${dir}/diff.patch`);
-      const merged = core.mergeChatComments(current.review, reply, diff, this.config);
+      const merged = core.mergeChatComments(current.review, reply, diff, this.config, await this.threadsIn(dir));
       if (merged.added || merged.updated) {
         this.patchEntry(entry.key, { review: merged.review });
         changes = { added: merged.added, updated: merged.updated };
       }
     }
-    this.answer(entry.key, { text: reply.answer || "…", cost: core.agentCost(out ?? ""), changes });
+    this.answer(entry.key, { text: reply.answer || "…", cost: asked, changes });
   }
 
-  answer(key, { text = null, error = null, cost = null, changes = null }) {
+  answer(key, { text = null, error = null, kind = null, cost = null, changes = null }) {
     const entry = this.state.prs[key];
     if (!entry) return;
     const agent = entry.asking?.agent ?? core.agentLabel(this.config);
-    const message = error ? { role: "agent", agent, error: true, text: error, at: Date.now() } : { role: "agent", agent, text, cost, changes, at: Date.now() };
+    const message = error ? { role: "agent", agent, error: true, kind, text: error, at: Date.now() } : { role: "agent", agent, text, cost, changes, at: Date.now() };
     this.patchEntry(key, (e) => ({ asking: null, chat: [...(e.chat ?? []), message] }));
   }
 
