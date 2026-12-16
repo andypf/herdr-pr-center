@@ -1497,3 +1497,27 @@ test("my PRs: an entry saved by an older version, with only key and url, reads w
   const p = core.priorityOf({ key: bare.key, pr: { ...bare, own: true } }, { now });
   assert.deepEqual([p.lane, p.detail, p.turn, p.waited], ["mine", "no_reviewers", false, 0]);
 });
+
+test("an assumption is at most minor until a check confirms it; ticked ones are named before posting", () => {
+  const r = core.normalizeReview({ approvable: false, summary: "", overall_comment: "", inline_comments: [
+    { path: "a.js", line: 1, body: "Is errorHosts set before this?", severity: "major", basis: "assumption" },
+    { path: "a.js", line: 2, body: "Off by one", severity: "major", basis: "diff" },
+    { path: "a.js", line: 3, body: "Maybe a nit", severity: "nit", basis: "assumption" },
+  ], checks: [{ comment: 0, question: "Set before?", search: "errorHosts", if_found: "unclear", if_missing: "confirmed" }] });
+  const [guess, seen, nit] = r.inline_comments;
+  assert.deepEqual([guess.severity, guess.claimed], ["minor", "major"], "a guess is not posted as Major");
+  assert.equal(seen.severity, "major", "what the diff shows keeps its severity");
+  assert.equal(seen.claimed, undefined);
+  assert.deepEqual([nit.severity, nit.claimed], ["nit", undefined], "a lower one stays as it is");
+  assert.match(core.commentBody(guess, core.normalizeConfig({ comment_severity_prefix: true })), /^\*\*Minor:\*\*/);
+  // Confirmed by a check: it is no longer a guess, its severity comes back.
+  const confirmed = core.applyChecks({ ...r, checks: r.checks.map((k) => ({ ...k, status: "confirmed", by: "agent" })) });
+  assert.deepEqual([confirmed.inline_comments[0].severity, confirmed.inline_comments[0].basis, confirmed.inline_comments[0].claimed], ["major", "verified", undefined]);
+  // Ticked by hand with its check left to the person: named, with the check that could settle it.
+  const ticked = { ...r, selected: { c0: true, c1: true, c2: false }, checks: r.checks.map((k) => ({ ...k, status: "manual", by: "you" })) };
+  const u = core.uncheckedTicked(ticked);
+  assert.deepEqual([u.comments.map((c) => c.id), u.checks.map((k) => k.id)], [["c0"], ["k0"]]);
+  assert.deepEqual(core.uncheckedTicked({ ...ticked, selected: { c1: true } }).comments, [], "nothing to say without a ticked assumption");
+  const refuted = core.applyChecks({ ...r, selected: { c0: true }, checks: r.checks.map((k) => ({ ...k, status: "refuted", by: "search" })) });
+  assert.deepEqual(core.uncheckedTicked({ ...refuted, selected: { c0: true } }).comments, [], "a refuted one is said on its card, not here");
+});

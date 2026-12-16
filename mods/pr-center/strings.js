@@ -458,6 +458,8 @@ const en = {
   now_hidden: (n) => `+${n} in hidden repos`,
   now_hidden_hint: "The repo pills hide PRs that need you; click to show all repos.",
   tip_now_badge_hidden: (n, hidden) => `${n} need${n === 1 ? "s" : ""} you; ${hidden} of them in repos the pills hide`,
+  severity_capped: (was) => `The agent said ${was}, but the point rests on code it did not see: at most minor until a check confirms it.`,
+  unchecked_ticked: (n) => `${n} ticked comment${n === 1 ? " is an unchecked assumption" : "s are unchecked assumptions"}`,
   severity: { critical: "critical", major: "major", minor: "minor", nit: "nit" },
 };
 
@@ -898,6 +900,8 @@ const de = {
   now_hidden: (n) => `+${n} in ausgeblendeten Repos`,
   now_hidden_hint: "Die Repo-Pillen blenden PRs aus, die dich brauchen; Klick zeigt alle Repos.",
   tip_now_badge_hidden: (n, hidden) => `${n} ${n === 1 ? "braucht" : "brauchen"} dich; ${hidden} davon in Repos, die die Pillen ausblenden`,
+  severity_capped: (was) => `Der Agent sagte ${was}, aber der Punkt hängt an Code, den er nicht gesehen hat: höchstens klein, bis eine Prüfung ihn bestätigt.`,
+  unchecked_ticked: (n) => `${n} angehakte${n === 1 ? "r Kommentar ist eine ungeprüfte Annahme" : " Kommentare sind ungeprüfte Annahmen"}`,
   severity: { critical: "kritisch", major: "wichtig", minor: "klein", nit: "nit" },
 };
 

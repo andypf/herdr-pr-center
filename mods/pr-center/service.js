@@ -1381,6 +1381,14 @@ class Hub {
   // comments they are about and the diff of their files, with its own model and cost limit
   // (verify_model, verify_cost_usd). Started by the person ("Check in the repository"), or at once
   // with verify_auto.
+  // "Check in the repository" for checks left to the person: they are open again, and the usual
+  // run takes them (with its consent, limit and cost).
+  async verifyAgain(key, ids) {
+    const want = new Set(ids);
+    this.patchEntry(key, (e) => e.review ? { review: { ...e.review, checks: (e.review.checks ?? []).map((k) => (want.has(k.id) && k.status === "manual" ? { ...k, status: "open", by: null } : k)) } } : {});
+    await this.startVerify(key);
+  }
+
   async startVerify(key) {
     const entry = this.state.prs[key];
     const r = entry?.review;

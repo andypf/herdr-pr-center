@@ -137,6 +137,12 @@
 
 ### Fixed
 
+- **An assumption is never posted as Major.** A comment on code the agent did not see is at most
+  *minor* (marked ↓, the tooltip says what the agent claimed), whatever the agent wrote; a check
+  that confirms it gives the severity back.
+- **Unchecked assumptions are named before posting:** with one ticked, the footer says "1 ticked
+  comment is an unchecked assumption", with *Check in the repository* beside it when a check
+  (open, or left to you) could settle it.
 - **Every agent run counts once in the cost log.** Two checks of the running jobs could overlap
   (the folder watcher and the timer) and count a finished review twice; they run one at a time
   now. A review whose answer could not be read, and a question that failed or could not be read,

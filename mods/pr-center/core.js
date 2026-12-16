@@ -1790,18 +1790,28 @@ const unescapeBreaks = (text) => {
 // Comments as the agent wrote them, cleaned up; ids follow from `from`.
 const validComment = (c) => Boolean(c && typeof c.path === "string" && c.path && typeof c.body === "string" && c.body.trim());
 
+// An assumption (code the agent did not see) is at most minor, whatever the agent wrote: a
+// "Major:" on a guess weighs on the author like a proven bug. `claimed` keeps what it said; a
+// check that confirms the point gives that back (applyChecks).
+const ASSUMPTION_MAX = "minor";
 function normalizeComments(list, from = 0) {
   return (Array.isArray(list) ? list : [])
     .filter(validComment)
-    .map((c, i) => ({
-      id: `c${from + i}`,
-      path: c.path.replace(/^[ab]\//, ""),
-      line: Number.isInteger(c.line) && c.line > 0 ? c.line : null,
-      body: unescapeBreaks(c.body),
-      severity: SEVERITIES.includes(c.severity) ? c.severity : "minor",
-      suggestion: typeof c.suggestion === "string" && c.suggestion.trim() ? unescapeSuggestion(c.suggestion) : null,
-      basis: BASES.includes(c.basis) ? c.basis : null,
-    }));
+    .map((c, i) => {
+      const basis = BASES.includes(c.basis) ? c.basis : null;
+      const said = SEVERITIES.includes(c.severity) ? c.severity : "minor";
+      const capped = basis === "assumption" && SEVERITIES.indexOf(said) < SEVERITIES.indexOf(ASSUMPTION_MAX);
+      return {
+        id: `c${from + i}`,
+        path: c.path.replace(/^[ab]\//, ""),
+        line: Number.isInteger(c.line) && c.line > 0 ? c.line : null,
+        body: unescapeBreaks(c.body),
+        severity: capped ? ASSUMPTION_MAX : said,
+        suggestion: typeof c.suggestion === "string" && c.suggestion.trim() ? unescapeSuggestion(c.suggestion) : null,
+        basis,
+        ...(capped ? { claimed: said } : {}),
+      };
+    });
 }
 
 // A suggestion is code: keep its indentation, drop a fence the agent may have put around it.
@@ -2055,11 +2065,22 @@ export function applyChecks(review, config = DEFAULT_CONFIG, changed = null) {
     const k = by.get(c.id);
     if (!k || k.status === "open" || k.status === "unclear" || k.status === "manual") return c;
     if (k.status === "refuted") { selected[c.id] = false; return { ...c, refuted: { by: k.by, note: k.note ?? null, check: k.id } }; }
-    const next = { ...c, basis: "verified", refuted: undefined };
+    // Confirmed: no longer an assumption, so the severity the agent gave it comes back.
+    const next = { ...c, basis: "verified", refuted: undefined, severity: c.claimed ?? c.severity, claimed: undefined };
     if (c.basis === "assumption") selected[c.id] = preselected(next, config);
     return next;
   });
   return { ...review, inline_comments, selected };
+}
+
+// Ticked comments that rest on an assumption nothing has checked (not confirmed, not refuted),
+// and the checks an agent in the repository could still settle for them (open, or left to the
+// person): what the footer warns about before posting.
+export function uncheckedTicked(review) {
+  const comments = (review?.inline_comments ?? []).filter((c) => review.selected?.[c.id] && c.basis === "assumption" && !c.refuted);
+  const ids = new Set(comments.map((c) => c.id));
+  const checks = (review?.checks ?? []).filter((k) => k.comment && ids.has(k.comment) && (k.status === "open" || k.status === "manual"));
+  return { comments, checks };
 }
 
 // The checks no search could settle: what an agent in the repository is asked about.
