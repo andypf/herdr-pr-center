@@ -533,12 +533,18 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   "Unclear", "Checking yourself". What still asks something of the person (open, unclear,
   confirmed, breaks) shows; the rest folds into "N checks settled without an issue ▸"
   (`openChecks`, per PR). The title: "(2 of 7 need a look)" or "(7, nothing to do)".
-- **My PRs** (`state.mine`, `Hub.checkMine`, `core.mineResults` / `mineStatus` / `mineSorted`):
+- **My PRs** (`state.mine`, `Hub.checkMine`, `core.mineResults` / `mineStatus` / `mineSorted`;
+  the search is the review search's rich query plus `mergeable` and review threads, its PRs
+  marked `own` join `reconcile` as entries, `priorityOf` puts them in lane `mine`):
   a folded section between *Done* and *Closed*, "My PRs (6)" with "● 1 your turn" in
   `blocked` on the right. Rows like closed ones: a 7 px dot (filled `blocked` for your turn,
   `success` for approved, else a ring), the title, the time since the last update (years from a
-  year on); a badge for the state, "N open threads", the number, +/−. A click opens GitHub. Not
-  counted in the header or Dock, no toasts; the pills' picked repos do not narrow it.
+  year on); a badge for the state, "N open threads", the pre-review's state ("Reviewing…" in
+  `running`, "Pre-review: 2 comments" in `info`), repo#number, +/−. A click (or the keyboard's
+  `Enter`) opens the detail page: the state's sentence (in `blocked` when it is your turn), "✓
+  Ready for review" / "Pre-review: ready for others to review" or "worth fixing first", and in
+  the footer only the comment review (and the pending one on GitHub). Not counted in the header or
+  Dock, no toasts, no auto review; the pills, the drafts count and the repo list leave them out.
 - The detail page's identity line has no reason pill (the header's state and the recommendation
   say it). In the list, PRs under *Needs you* that the repo pills hide show as "+N in hidden
   repos" beside the lane's title (a click clears the pills; the lane never says "nothing needs

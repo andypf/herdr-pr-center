@@ -88,7 +88,8 @@ page.
 
 **Drafts** are one click away in the list: the *Drafts* switch at the end of the status line
 ("updated …") says how many the search found and shows or hides them. **Your own PRs** wait under *My PRs* (folded, at the end): conflict, red CI, changes asked or
-new comments first, then approved, waiting, drafts. **Put a PR off** that needs you or is
+new comments first, then approved, waiting, drafts. Open one to have the agent **pre-review** it
+before you ask others (its comments post as a comment review; approving is up to them). **Put a PR off** that needs you or is
 next: *🕒 Later* on its row (under the pointer, or the keyboard's) or the clock in the detail page's
 header, then *1 day · 2 days · 1 week* (or `z` for a day). It
 waits under *When you have time*, out of the counts, until then, or until new commits come;

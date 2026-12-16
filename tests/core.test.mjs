@@ -1438,16 +1438,41 @@ test("my PRs: where each stands, whose turn it is, in which order", () => {
   assert.deepEqual(st({}), { state: "waiting", turn: false });
   assert.deepEqual(st({ requested: 0 }), { state: "no_reviewers", turn: false }, "in a repo of your own nobody may be there to ask");
   assert.deepEqual(st({ updatedAt: "2015-07-29T09:42:00Z", ci: "FAILURE" }), { state: "stale", turn: false });
-  const mine = { a: { ...base, key: "a", isDraft: true }, b: { ...base, key: "b" }, c: { ...base, key: "c", ci: "FAILURE" }, d: { ...base, key: "d", reviewDecision: "APPROVED" } };
+  const mine = [{ ...base, key: "a", isDraft: true }, { ...base, key: "b" }, { ...base, key: "c", ci: "FAILURE" }, { ...base, key: "d", reviewDecision: "APPROVED" }];
   assert.deepEqual(core.mineSorted(mine, core.DEFAULT_CONFIG, now).map((m) => m.key), ["c", "d", "b", "a"]);
-  assert.equal(core.mineTurns(mine, core.DEFAULT_CONFIG, now), 1);
+});
+
+test("my PRs are entries of their own lane: reviewable, never counted, gone once closed", () => {
+  const now = Date.parse("2026-12-16T12:00:00Z");
+  const own = { key: "a/b#1", host: "github.com", repo: "a/b", number: 1, url: "https://github.com/a/b/pull/1", headRefOid: "o1", author: "me",
+    title: "Mine", updatedAt: "2026-12-16T00:00:00Z", pushedAt: "2026-12-15T00:00:00Z", ci: "FAILURE", requests: [], requested: 0, reviewers: 0, own: true };
+  const asked = { key: "a/b#2", host: "github.com", repo: "a/b", number: 2, url: "https://github.com/a/b/pull/2", headRefOid: "o2", author: "ann", title: "Theirs",
+    updatedAt: "2026-12-16T00:00:00Z", requests: [{ type: "user", name: "me", at: "2026-12-14T00:00:00Z" }] };
+  const config = core.normalizeConfig({ only_new_since_start: false });
+  let { state, events } = core.reconcile({ ...core.emptyState(), lastPollAt: 1 }, [asked, own], now, config, "s");
+  assert.equal(state.prs["a/b#1"].status, core.STATUS.NEW_OR_UPDATED);
+  const ctx = { config, now, meOf: () => "me" };
+  // With a finished pre-review it still stays out of what needs you.
+  state.prs["a/b#1"] = { ...state.prs["a/b#1"], status: core.STATUS.READY_APPROVABLE, review: { oid: "o1", approvable: true, inline_comments: [] } };
+  const lanes = core.laneEntries(state, ctx);
+  assert.deepEqual(lanes.mine.map((e) => e.key), ["a/b#1"]);
+  assert.deepEqual([...lanes.now, ...lanes.next, ...lanes.later, ...lanes.bots, ...lanes.done].map((e) => e.key), ["a/b#2"]);
+  assert.deepEqual(lanes.mine[0].priority, { lane: "mine", reason: "mine", detail: "ci_failed", turn: true, waited: now - Date.parse(own.pushedAt), bot: false });
+  const counts = core.laneCounts(state, ctx);
+  assert.equal(counts.now + counts.next + counts.later + counts.done, 1);
+  assert.ok(events.every((e) => e.key !== "a/b#1" || core.priorityOf(state.prs[e.key], ctx).lane === "mine"), "announce only toasts lanes now/next");
+  // Merged: the next search no longer has it; finished or not, it goes (a running review stays).
+  ({ state } = core.reconcile(state, [asked], now + 1, config, "s"));
+  assert.equal(state.prs["a/b#1"], undefined);
+  // Not counted as hidden by SAML either.
+  assert.deepEqual(core.hiddenOrgs({ prs: { x: { key: "x", pr: { ...own, repo: "org/x" } } } }, "github.com", []), []);
 });
 
 test("my PRs: the search's answer, others' activity without bots, me or approvals", () => {
   const node = {
     number: 7, title: "T", url: "https://github.com/a/b/pull/7", isDraft: false, updatedAt: "2026-12-15T00:00:00Z", createdAt: "2026-12-01T00:00:00Z",
     additions: 1, deletions: 2, reviewDecision: "REVIEW_REQUIRED", mergeable: "MERGEABLE", repository: { nameWithOwner: "a/b" },
-    reviewRequests: { totalCount: 2 },
+    reviewRequests: { nodes: [{ requestedReviewer: { __typename: "User", login: "carl" } }, { requestedReviewer: { __typename: "Team", slug: "core" } }] },
     latestReviews: { nodes: [{ state: "APPROVED", submittedAt: "2026-12-15T05:00:00Z", author: { login: "ann" } }, { state: "COMMENTED", submittedAt: "2026-12-14T03:00:00Z", author: { login: "bob" } }] },
     commits: { nodes: [{ commit: { committedDate: "2026-12-14T00:00:00Z", statusCheckRollup: { state: "SUCCESS" } } }] },
     comments: { nodes: [{ createdAt: "2026-12-15T09:00:00Z", author: { __typename: "Bot", login: "codecov" } }, { createdAt: "2026-12-15T10:00:00Z", author: { login: "Me" } }] },
@@ -1455,6 +1480,8 @@ test("my PRs: the search's answer, others' activity without bots, me or approval
   };
   const [m] = core.mineResults(JSON.stringify({ data: { search: { nodes: [node, null] } } }), core.DEFAULT_CONFIG, "github.com", "me");
   assert.equal(m.key, "a/b#7");
+  assert.equal(m.own, true);
+  assert.equal(m.title, "T", "a full PR, as the review search keeps it");
   assert.equal(m.othersAt, "2026-12-14T04:00:00.000Z", "bob's thread comment; not the bot, me or ann's approval");
   assert.deepEqual([m.ci, m.requested, m.reviewers, m.openThreads], ["SUCCESS", 2, 2, 1]);
   assert.equal(core.mineResults(JSON.stringify({ data: { search: { nodes: [node] } } }), core.normalizeConfig({ ignore_repos: ["a/b"] }), "github.com", "me").length, 0);

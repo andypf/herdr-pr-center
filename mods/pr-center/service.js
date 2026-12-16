@@ -552,7 +552,12 @@ class Hub {
       const limited = [...results, ...later].some((r) => core.rateLimited(r.error));
       this.backoff = limited ? Math.min(MAX_BACKOFF, this.backoff * 2) : 1;
       const followups = later.flatMap((r, i) => core.followUps(r.prs ?? [], this.laneCtx.meOf(hosts[i])));
-      const prs = core.withFollowUps(results.flatMap((r) => r.prs ?? []), followups);
+      // Your own open PRs (My PRs), looked at less often: they join as entries of their own lane,
+      // so they open like any PR and can be reviewed, out of every count.
+      await this.checkMine(hosts.filter((h) => !errorHosts.includes(h)));
+      const asked = core.withFollowUps(results.flatMap((r) => r.prs ?? []), followups);
+      const keys = new Set(asked.map((pr) => pr.key));
+      const prs = [...asked, ...Object.values(this.state.mine ?? {}).filter((m) => hosts.includes(m.host) && !keys.has(m.key))];
       const seen = results.flatMap((r) => r.seen ?? r.prs ?? []);
       // Drafts the search found, shown or not: the list's Drafts switch says how many.
       this.draftCount = seen.filter((pr) => pr.isDraft).length;
@@ -565,7 +570,6 @@ class Hub {
       this.setState(state);
       if (!quiet) this.announce(events);
       await this.checkClosed(hosts.filter((h) => !failedHosts.includes(h)));
-      await this.checkMine(hosts.filter((h) => !errorHosts.includes(h)));
       if (this.config.auto_review) this.autoReview();
     } catch (e) {
       const message = String(e.message ?? e);
@@ -668,7 +672,7 @@ class Hub {
   }
 
   // Your own open PRs, for "My PRs": replaced per host; a host that fails keeps what it had. No
-  // toasts: the section's count and dot say it.
+  // toasts (their lane is out of announce's): the section's count and dot say it.
   async checkMine(hosts) {
     const now = Date.now();
     if (!this.config.mine_query.trim()) {
@@ -737,6 +741,7 @@ class Hub {
       if (entry.status !== STATUS.NEW_OR_UPDATED || entry.older || this.busy[entry.key]) continue;
       if (entry.error?.oid === entry.pr.headRefOid) continue; // failed on this commit already
       if (core.isBot(entry.pr, this.config)) continue; // dependency updates: "Review all", by hand
+      if (entry.pr.own) continue; // your own PR: a pre-review on your click only
       // Code from a company host goes to the agent only after the person said so once.
       if (!core.reviewAllowed(this.config, entry.pr.host ?? core.hostOf(entry.pr.url))) continue;
       this.startReview(entry.key);
@@ -1215,6 +1220,8 @@ class Hub {
   async submit(key, kind) {
     const entry = this.state.prs[key];
     if (!entry?.review || this.busy[key] || !(kind in core.REVIEW_EVENTS)) return;
+    // GitHub refuses approving or requesting changes on your own PR: comments only.
+    if (entry.pr.own && (kind === "approve" || kind === "request_changes")) return;
     const t = this.t, gh = this.gh, review = entry.review;
     this.busy[key] = "posting";
     this.changed();

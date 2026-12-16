@@ -587,7 +587,7 @@ export function hiddenOrgs(state, host, returnedKeys) {
   const seen = new Set(returnedKeys);
   const n = new Map();
   for (const e of Object.values(state?.prs ?? {})) {
-    if ((e.pr.host ?? hostOf(e.pr.url)) !== host || seen.has(e.key) || e.pr.followup) continue;
+    if ((e.pr.host ?? hostOf(e.pr.url)) !== host || seen.has(e.key) || e.pr.followup || e.pr.own) continue;
     const org = e.pr.repo.split("/")[0];
     n.set(org, (n.get(org) ?? 0) + 1);
   }
@@ -605,7 +605,13 @@ export function searchResults(stdout, config = DEFAULT_CONFIG, host = DEFAULT_HO
   const seen = nodes
     .filter((n) => n && n.number && n.repository?.nameWithOwner)
     .filter((n) => wanted(n.repository.nameWithOwner))
-    .map((n) => ({
+    .map((n) => prOf(n, host));
+  return { prs: seen.filter((pr) => config.include_drafts || !pr.isDraft), seen };
+}
+
+// A search node as the panel keeps a PR.
+function prOf(n, host) {
+  return {
       key: prKey(n.repository.nameWithOwner, n.number, host),
       host,
       repo: n.repository.nameWithOwner,
@@ -623,8 +629,7 @@ export function searchResults(stdout, config = DEFAULT_CONFIG, host = DEFAULT_HO
       baseRefName: n.baseRefName ?? "",
       headRefName: n.headRefName ?? "",
       ...richFields(n),
-    }));
-  return { prs: seen.filter((pr) => config.include_drafts || !pr.isDraft), seen };
+  };
 }
 
 export const parseSearch = (stdout, config = DEFAULT_CONFIG, host = DEFAULT_HOST) => searchResults(stdout, config, host).prs;
@@ -713,28 +718,17 @@ export function mergeClosed(closed, items, now = Date.now(), keepMs = 24 * 36000
 
 // ---- My PRs: your own open PRs and where each stands ----
 
-const MINE_FIELDS = (threads) => `
-        number title url isDraft updatedAt createdAt additions deletions reviewDecision mergeable
-        repository { nameWithOwner }
-        reviewRequests(first: 1) { totalCount }
-        latestReviews(first: 20) { nodes { state submittedAt author { __typename login } } }
-        commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
-        comments(last: 20) { nodes { createdAt author { __typename login } } }${threads ? `
-        reviewThreads(last: 50) { nodes { isResolved comments(last: 1) { nodes { createdAt author { __typename login } } } } }` : ""}`;
-
-// Your open PRs with what says whose turn it is. A host whose schema lacks review threads (an
-// older GitHub Enterprise) gets the query without them.
-export const mineGraphql = (threads = true) => `query($q: String!) {
-  search(query: $q, type: ISSUE, first: 30) {
-    nodes {
-      ... on PullRequest {${MINE_FIELDS(threads)}
-      }
-    }
-  }
-}`;
+// The review search's fields, and what says whose turn it is: mergeability and the review
+// threads. A host whose schema lacks review threads (an older GitHub Enterprise) gets the query
+// without them.
+export const mineGraphql = (threads = true) => SEARCH_GRAPHQL_RICH
+  .replace("reviewDecision", "reviewDecision mergeable")
+  .replace("comments(last: 20) { nodes { createdAt author { login } } }", "comments(last: 20) { nodes { createdAt author { __typename login } } }")
+  .replace("latestReviews(first: 20) { nodes { state submittedAt author { login } commit { oid } } }", "latestReviews(first: 20) { nodes { state submittedAt author { __typename login } commit { oid } } }")
+  .replace(/(timelineItems\(.*\n)/, threads ? "$1        reviewThreads(last: 50) { nodes { isResolved comments(last: 1) { nodes { createdAt author { __typename login } } } } }\n" : "$1");
 
 export const mineArgs = (config, host, threads = true) =>
-  ["api", "graphql", "--hostname", host, "-f", `query=${mineGraphql(threads)}`, "-f", `q=${config.mine_query.trim()}`];
+  ["api", "graphql", "--hostname", host, "-f", `query=${mineGraphql(threads)}`, "-f", `q=${config.mine_query.trim()}`, "-F", "n=30"];
 
 // mineGraphql's answer: one item per PR, the ignored repositories left out. `othersAt`: the last
 // comment, review comment or review (not an approval) by someone else, bots not counted: what
@@ -751,21 +745,16 @@ export function mineResults(stdout, config = DEFAULT_CONFIG, host = DEFAULT_HOST
   const out = [];
   for (const n of data?.data?.search?.nodes ?? []) {
     if (!n?.number || !n.repository?.nameWithOwner || !wanted(n.repository.nameWithOwner)) continue;
-    const commit = n.commits?.nodes?.[0]?.commit;
     const threads = n.reviewThreads?.nodes ?? [];
     const times = [
       ...(n.comments?.nodes ?? []).filter((c) => other(c?.author)).map((c) => c.createdAt),
       ...(n.latestReviews?.nodes ?? []).filter((r) => other(r?.author) && r.state !== "APPROVED" && r.state !== "PENDING").map((r) => r.submittedAt),
       ...threads.flatMap((t) => (t?.comments?.nodes ?? []).filter((c) => other(c?.author)).map((c) => c.createdAt)),
     ].map(timeOf).filter((x) => x !== null);
+    const pr = prOf(n, host);
     out.push({
-      key: prKey(n.repository.nameWithOwner, n.number, host), host, repo: n.repository.nameWithOwner, number: n.number,
-      title: n.title ?? "", url: n.url, author: me ?? "", isDraft: Boolean(n.isDraft),
-      updatedAt: n.updatedAt ?? null, createdAt: n.createdAt ?? null,
-      additions: n.additions ?? 0, deletions: n.deletions ?? 0,
-      reviewDecision: n.reviewDecision ?? null, mergeable: n.mergeable ?? null,
-      ci: commit?.statusCheckRollup?.state ?? null, pushedAt: commit?.committedDate ?? null,
-      requested: n.reviewRequests?.totalCount ?? 0,
+      ...pr, own: true, mergeable: n.mergeable ?? null, pushedAt: pr.headCommittedAt ?? null,
+      requested: (pr.requests ?? []).length,
       reviewers: (n.latestReviews?.nodes ?? []).filter((r) => other(r?.author)).length,
       openThreads: threads.filter((t) => t && !t.isResolved).length,
       othersAt: times.length ? new Date(Math.max(...times)).toISOString() : null,
@@ -796,13 +785,11 @@ export function mineStatus(m, config = DEFAULT_CONFIG, now = Date.now()) {
 
 // My PRs in the order to look at them: your turn first, then approved, waiting (longest first),
 // drafts last.
-export function mineSorted(mine, config = DEFAULT_CONFIG, now = Date.now()) {
+export function mineSorted(list, config = DEFAULT_CONFIG, now = Date.now()) {
   const rank = (m) => MINE_STATES.indexOf(mineStatus(m, config, now).state);
   const since = (m) => timeOf(m.pushedAt) ?? timeOf(m.createdAt) ?? 0;
-  return Object.values(mine ?? {}).sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
+  return [...list].sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
 }
-
-export const mineTurns = (mine, config = DEFAULT_CONFIG, now = Date.now()) => Object.values(mine ?? {}).filter((m) => mineStatus(m, config, now).turn).length;
 
 // The follow-up searches that are on.
 export const followupQueries = (config) => [config.followup_query, config.comment_followup_query].map((q) => q.trim()).filter(Boolean);
@@ -986,6 +973,8 @@ export function reconcile(state, prs, now = Date.now(), config = DEFAULT_CONFIG,
     if (failedHosts.includes(host)) continue;
     // A follow-up whose search failed this time stays as it was.
     if (entry.pr.followup && followupFailed.includes(host)) continue;
+    // Your own PR, merged or closed (or My PRs off): it goes, unless a review runs.
+    if (entry.pr.own && entry.status !== STATUS.REVIEWING) { delete next.prs[key]; continue; }
     // A repo or account the person stopped watching takes its PRs along, unless a review runs.
     const watched = wanted(entry.pr.repo) && (!hosts || hosts.includes(host));
     if (!watched && entry.status !== STATUS.REVIEWING) { delete next.prs[key]; continue; }
@@ -1084,6 +1073,13 @@ export const snoozed = (entry, now = Date.now()) => Boolean(entry?.snooze && ent
 export const SNOOZE_DAYS = Object.freeze([1, 2, 7]);
 
 export function priorityOf(entry, ctx = {}) {
+  // Your own PR: its own lane, out of every count; the reason is where it stands.
+  if (entry.pr?.own) {
+    const now = ctx.now ?? Date.now();
+    const st = mineStatus(entry.pr, ctx.config ?? DEFAULT_CONFIG, now);
+    const since = timeOf(entry.pr.pushedAt) ?? timeOf(entry.pr.createdAt);
+    return { lane: "mine", reason: "mine", detail: st.state, turn: st.turn, waited: since ? Math.max(0, now - since) : 0, bot: false };
+  }
   const p = basePriority(entry, ctx);
   if ((p.lane === "now" || p.lane === "next") && p.reason !== "reviewing" && snoozed(entry, ctx.now ?? Date.now())) {
     return { ...p, lane: "later", reason: "snoozed", detail: entry.snooze.until, was: p.reason };
@@ -1156,7 +1152,7 @@ const NOW_ORDER = { post: 0, approve: 0, rereview: 1, followup: 1, label: 2, rel
 // so they can be reviewed in one go.
 export function laneEntries(state, ctx = {}) {
   const meOf = ctx.meOf ?? (() => ctx.me ?? null);
-  const out = { now: [], next: [], later: [], bots: [], done: [] };
+  const out = { now: [], next: [], later: [], bots: [], done: [], mine: [] };
   for (const e of Object.values(state.prs)) {
     const p = priorityOf(e, { ...ctx, me: meOf(e.pr.host ?? hostOf(e.pr.url)) });
     const item = { ...e, priority: p };
@@ -1170,6 +1166,8 @@ export function laneEntries(state, ctx = {}) {
   out.later.sort(byWait);
   out.bots.sort(byWait);
   out.done.sort((a, b) => (b.done?.at ?? 0) - (a.done?.at ?? 0));
+  const order = new Map(mineSorted(out.mine.map((e) => e.pr), ctx.config ?? DEFAULT_CONFIG, ctx.now ?? Date.now()).map((pr, i) => [pr.key, i]));
+  out.mine.sort((a, b) => order.get(a.key) - order.get(b.key));
   return out;
 }
 

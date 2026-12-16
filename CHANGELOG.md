@@ -50,7 +50,12 @@
   approvals not counted), *Approved*, *Waiting for review · 3d*, *No reviewer asked*, *Untouched*
   (after `stale_after_days`), *Draft*; open review threads beside it. Your turn first; the
   section's header says how many are your turn, with a dot. They count neither in the header nor
-  on the Dock, and send no toasts. The repo pills do not narrow them (your PRs are often in other
+  on the Dock, send no toasts and are never reviewed by themselves.
+- **Pre-review your own PR:** a click opens it in the panel like any PR; *Review now* runs the
+  same review (diff, free searches, checks after consent, cost limit) before you ask others. Its
+  comments can be posted as a comment review; approve and request changes are not offered
+  (GitHub refuses them on your own PR). The recommendation reads *ready for others to review* or
+  *worth fixing first*. The repo pills do not narrow them (your PRs are often in other
   repos than the ones you review in); hidden repos and the search do. `mine_query` sets the
   search, `""` turns it off. One GraphQL search per host, at most every 90 s.
 - *PR Center: Search* in the palette.

@@ -209,7 +209,7 @@ export default class PrCenter extends View {
     } else if (command === "approve" || command === "comment" || command === "request_changes") {
       // Like the buttons: the first call arms, a second within four seconds posts.
       const entry = this.page === "detail" ? this.hub.state.prs[this.openKey] : null;
-      if (entry?.review) this.submit(entry.key, command, cx);
+      if (entry?.review && !(entry.pr.own && command !== "comment")) this.submit(entry.key, command, cx);
     } else if (command === "settings") this.openSettings(cx);
     else if (command === "older" || command === "later") this.toggleSection("later", cx);
     else if (command === "font_larger") this.fontBy(1);
@@ -238,17 +238,23 @@ export default class PrCenter extends View {
     const g = this.groups();
     return [...g.now, ...g.next,
       ...(this.isOpen("later") || this.query ? [...g.later, ...g.bots] : []),
-      ...(this.isOpen("done") || this.query ? g.done : [])];
+      ...(this.isOpen("done") || this.query ? g.done : []),
+      ...(this.isOpen("mine") || this.query ? g.mine : [])];
   }
 
   // The lanes, narrowed by the repo pills (kept in localStorage) and the search.
   groups() {
     const g = this.hub.lanes();
     const keep = this.keeps();
-    if (!keep) return g;
+    const keepMine = this.keeps({ picked: false });
+    const mine = keepMine ? g.mine.filter((e) => keepMine(e.pr)) : g.mine;
+    if (!keep) return { ...g, mine };
     return { now: g.now.filter((e) => keep(e.pr)), next: g.next.filter((e) => keep(e.pr)), later: g.later.filter((e) => keep(e.pr)),
-      bots: g.bots.filter((e) => keep(e.pr)), done: g.done.filter((e) => keep(e.pr)) };
+      bots: g.bots.filter((e) => keep(e.pr)), done: g.done.filter((e) => keep(e.pr)), mine };
   }
+
+  // The PRs asked of you (not your own): what the pills, the repo list and the drafts count know.
+  reviewEntries() { return Object.values(this.hub.state.prs).filter((e) => !e.pr.own); }
 
   // Whether a PR (or a closed one) passes the repo pills and the search's words; null: all do.
   // `picked: false` (My PRs): the repos picked do not narrow it (the pills are the repos you
@@ -282,7 +288,7 @@ export default class PrCenter extends View {
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem("prc.repoPick") ?? "null"); } catch { saved = null; }
     if (!saved) { const old = localStorage.getItem("prc.repoFilter"); saved = { inc: old ? [old] : [], exc: [] }; }
-    const present = new Set(Object.values(this.hub.state.prs).map((e) => core.repoId(e.pr)));
+    const present = new Set(this.reviewEntries().map((e) => core.repoId(e.pr)));
     const clean = (list) => (Array.isArray(list) ? list : []).filter((id) => present.has(id));
     return { inc: clean(saved.inc), exc: clean(saved.exc) };
   }
@@ -611,7 +617,7 @@ export default class PrCenter extends View {
     const [text, color, spin] = entry.status === STATUS.REVIEWING || busy === "starting" ? [s.hs_reviewing, t.running, true]
       : busy === "posting" ? [s.hs_posting, t.info, true]
       : entry.done ? [`✓ ${s.reason({ reason: "done" }, entry)}`, t.finished, false]
-      : entry.status === STATUS.READY_APPROVABLE && r ? [s.hs_approvable, t.success, false]
+      : entry.status === STATUS.READY_APPROVABLE && r ? [entry.pr.own ? s.hs_own_ready : s.hs_approvable, t.success, false]
       : entry.status === STATUS.READY_CHANGES_NEEDED && r ? [s.hs_comments(n), t.attention, false]
       : entry.error ? [s.hs_failed, t.error, false]
       : [];
@@ -1137,18 +1143,26 @@ export default class PrCenter extends View {
 
   // One of your own PRs: a dot and a badge for where it stands (your turn in the attention colour,
   // approved in green, waiting muted, lying there or a draft dim); a click opens it on GitHub.
-  mineRow(t, m) {
-    const s = this.t, st = core.mineStatus(m, this.hub.config);
+  mineRow(t, entry, i) {
+    const s = this.t, m = entry.pr, st = { state: entry.priority.detail, turn: entry.priority.turn };
+    const selected = i === this.cursor && this.focused;
+    // The agent's pre-review: running, or ready with its comments.
+    const r = entry.review;
+    const ai = entry.status === STATUS.REVIEWING ? [s.mine_reviewing, t.running]
+      : r && !r.stale && [STATUS.READY_APPROVABLE, STATUS.READY_CHANGES_NEEDED].includes(entry.status) ? [s.mine_review_ready(r.inline_comments.length), t.info]
+      : entry.status === STATUS.DONE ? [s.mine_review_posted, t.dim] : null;
     const color = st.turn ? t.attention : st.state === "approved" ? t.success : st.state === "waiting" || st.state === "no_reviewers" ? t.muted : t.dim;
-    const number = this.showRepo ? `${core.repoName(m.repo)}#${m.number}` : `#${m.number}`;
+    // Your PRs are often in repos you don't review in: always with the repo.
+    const number = `${core.repoName(m.repo)}#${m.number}`;
     const since = st.state === "stale" ? m.updatedAt : m.pushedAt ?? m.createdAt;
     // Years for what lies there that long ("11y", not "4158d").
     const when = (iso) => { const d = (Date.now() - (Date.parse(iso) || Date.now())) / 86400000; return d >= 365 ? `${Math.floor(d / 365)}y` : core.ago(iso); };
     const state = s.mine_state[st.state](when(since));
     const small = (text, col = t.dim) => div().flex_none().text_size(this.s.small).text_color(col).child(text);
     return v_flex().id(`prc-mine-${m.key}`).w_full().flex_none().px(10).py(7).gap(4).rounded(7).cursor_pointer()
-      .hover((h) => h.bg(t.hover)).tooltip(s.tip_mine[st.state]).accessibility_label(`${m.title}, ${state}, ${m.key}`)
-      .on_mouse_down("left", stop).on_click(() => this.hub.openUrl(m.url))
+      .when(selected, (e) => e.bg(t.selected)).hover((h) => h.bg(t.hover)).tooltip(s.tip_mine[st.state])
+      .accessibility_label(`${m.title}, ${state}${ai ? `, ${ai[0]}` : ""}, ${m.key}`)
+      .on_click((_e, cx) => { this.cursor = i; this.openDetail(entry.key, cx); this.handle.focus(); })
       .child(h_flex().w_full().gap(7).items_center()
         .child(div().flex_none().w(7).h(7).rounded(4).bg(st.turn ? t.attention : st.state === "approved" ? t.success : CLEAR)
           .when(!st.turn && st.state !== "approved", (el) => el.border_1().border_color(color)))
@@ -1158,6 +1172,7 @@ export default class PrCenter extends View {
         .child(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold()
           .text_color(color).bg(alpha(color, "1f")).border_1().border_color(alpha(color, "55")).child(state))
         .when(m.openThreads > 0, (el) => el.child(small(s.mine_threads(m.openThreads), t.muted)))
+        .when(Boolean(ai), (el) => el.child(small(ai[0], ai[1])))
         .child(div().min_w(0).truncate().text_size(this.s.small).text_color(t.dim).child(number))
         .child(div().flex_1())
         .child(small(`+${m.additions ?? 0}`, alpha(t.success, "cc")))
@@ -1196,7 +1211,7 @@ export default class PrCenter extends View {
   // One pill per repo in the list, with its count. A click adds the repo to those shown (several
   // at once; none picked shows all), ⌥-click or right-click hides it; "All" clears the picks.
   pills(t) {
-    const all = Object.values(this.hub.state.prs);
+    const all = this.reviewEntries();
     const byRepo = new Map();
     for (const e of all) {
       const id = core.repoId(e.pr);
@@ -1238,7 +1253,7 @@ export default class PrCenter extends View {
   // drafts, or they are shown.
   draftSwitch(t) {
     const h = this.hub, on = h.config.include_drafts;
-    const drafts = on ? Object.values(h.state.prs).filter((e) => e.pr.isDraft).length : h.draftCount;
+    const drafts = on ? this.reviewEntries().filter((e) => e.pr.isDraft).length : h.draftCount;
     if (!drafts && !on) return null;
     return h_flex().id("prc-drafts").flex_none().gap(4).px(7).py(1).rounded(9).cursor_pointer()
       .border_1().border_color(on ? t.accent : t.border).bg(on ? alpha(t.accent, "2e") : CLEAR)
@@ -1274,7 +1289,7 @@ export default class PrCenter extends View {
     const s = this.t;
     const searching = Boolean(this.query);
     // The repo beside the number only while the list shows several.
-    this.showRepo = this.repoPick.inc.length !== 1 && new Set(Object.values(this.hub.state.prs).map((e) => core.repoId(e.pr))).size > 1;
+    this.showRepo = this.repoPick.inc.length !== 1 && new Set(this.reviewEntries().map((e) => core.repoId(e.pr))).size > 1;
     const total = g.now.length + g.next.length + g.later.length + g.bots.length + g.done.length;
     if (!this.hub.state.lastPollAt && !total) {
       children.push(div().px(10).py(12).text_size(this.s.body).text_color(t.dim).child(s.loading));
@@ -1317,15 +1332,14 @@ export default class PrCenter extends View {
       const keep = this.keeps();
       // Your own open PRs, where you are the author: your turn first. Their own count and dot,
       // never in the header's or the Dock's.
-      const keepMine = this.keeps({ picked: false });
-      const mine = core.mineSorted(this.hub.state.mine, this.hub.config).filter((m) => !keepMine || keepMine(m));
+      const mine = g.mine;
       if (mine.length) {
         const open = this.isOpen("mine") || searching;
-        const turns = mine.filter((m) => core.mineStatus(m, this.hub.config).turn).length;
+        const turns = mine.filter((e) => e.priority.turn).length;
         const extra = turns ? h_flex().flex_none().gap(5).items_center().font_normal().text_color(t.attention)
           .child(div().flex_none().w(6).h(6).rounded(3).bg(t.attention)).child(s.mine_turns(turns)) : null;
         children.push(this.sectionHeader(t, "prc-mine", `${s.section_mine} (${mine.length})`, { open, onClick: (cx) => this.toggleSection("mine", cx), extra }));
-        if (open) children.push(...mine.map((m) => this.mineRow(t, m)));
+        if (open) mine.forEach((e) => { this.rowIndex.push(children.length); children.push(this.mineRow(t, e, i++)); });
       }
       // Merged or closed PRs you wrote, reviewed or commented on, newest first; a click opens it.
       const closed = Object.values(this.hub.state.closed ?? {}).filter((c) => !keep || keep(c))
@@ -1524,7 +1538,11 @@ export default class PrCenter extends View {
     let color = t.muted, text = s.rec_none;
     const running = entry.status === STATUS.REVIEWING || this.hub.busy[entry.key] === "starting";
     if (running) { color = t.running; text = s.rec_reviewing; }
-    else if (r) { color = r.approvable ? t.success : t.attention; text = r.approvable ? s.rec_approvable : s.rec_changes; }
+    else if (r) {
+      color = r.approvable ? t.success : t.attention;
+      // Your own PR: whether it is ready for others' review, not whether to approve it.
+      text = entry.pr.own ? (r.approvable ? s.rec_own_ready : s.rec_own_fix) : r.approvable ? s.rec_approvable : s.rec_changes;
+    }
     // One line on how the review came about, and "Re-run" beside it.
     // An agent that reports no cost (Codex, a custom command) says so: no amount is not "free".
     const meta = r && !running ? [s.reviewed_ago(core.ago(r.at), r.cost ? r.cost.toFixed(2) : null, r.model, r.agent),
@@ -1686,6 +1704,10 @@ export default class PrCenter extends View {
     } else if (entry.status === STATUS.NEW_OR_UPDATED) {
       main = this.button(t, "prc-review", core.hasHistory(entry) ? s.review_again : s.review_now,
         (cx) => this.review(key, cx), { kind: "primary", disabled });
+    } else if (entry.pr.own && r && [STATUS.READY_APPROVABLE, STATUS.READY_CHANGES_NEEDED].includes(entry.status)) {
+      // Your own PR: GitHub takes comments only (no approval, no change request).
+      main = this.button(t, "prc-comment", n ? s.post_n(n) : s.post_overall, (cx) => this.submit(key, "comment", cx), { kind: "primary", disabled, armId: `comment:${key}` });
+      more.push(alt("prc-draft", s.draft_github, "draft", s.draft_hint));
     } else if (entry.status === STATUS.READY_APPROVABLE && r) {
       main = this.button(t, "prc-approve", n ? s.approve_with(n) : s.approve, (cx) => this.submit(key, "approve", cx), { kind: "success", disabled, armId: `approve:${key}` });
       more.push(alt("prc-comment", s.comment_instead, "comment"), alt("prc-draft", s.draft_github, "draft", s.draft_hint));
@@ -1742,7 +1764,8 @@ export default class PrCenter extends View {
           "external", this.t.open_github, () => this.hub.openUrl(pr.url), { iconAfter: true })))
       .child(this.copyable(`prc-title-${entry.key}`, pr.title, this.s.h1, t.foreground, { bold: true }))
       .child(div().text_size(this.s.small).text_color(t.muted).child(s.meta_by(pr.author, core.ago(Date.now() - p.waited))))
-      .when(p.lane !== "done", (el) => el.child(div().text_size(this.s.small).text_color(t.dim).child(s.why(p, entry, false))))
+      .when(p.lane !== "done", (el) => el.child(div().text_size(this.s.small).text_color(p.turn ? t.attention : t.dim)
+        .child(p.lane === "mine" ? `${s.tip_mine[p.detail]} ${s.mine_no_approve}` : s.why(p, entry, false))))
       .child(h_flex().gap(8).flex_wrap().text_size(this.s.small)
         .child(div().text_color(t.dim).truncate().child(`${pr.baseRefName} ← ${pr.headRefName}`))
         .child(div().text_color(t.success).child(`+${pr.additions}`))
@@ -1925,7 +1948,7 @@ export default class PrCenter extends View {
   // are ignored; new ones come ticked.
   repoList(t) {
     const h = this.hub, c = h.config, s = this.t;
-    const tree = core.repoTree(h.state.knownRepos, c, Object.values(h.state.prs).map((e) => e.pr));
+    const tree = core.repoTree(h.state.knownRepos, c, this.reviewEntries().map((e) => e.pr));
     if (!tree.length) return div().text_size(this.s.text).text_color(t.dim).child(s.set_repos_empty);
     // Poll at once, so the list follows the boxes.
     const set = (ignore_repos) => h.setConfig({ ignore_repos }).then(() => h.refresh());
