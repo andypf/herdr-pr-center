@@ -40,6 +40,8 @@ $items = @{
 }
 $agree = @("--accept-package-agreements", "--accept-source-agreements")
 
+# Set when gh is among the items: only then is it logged in at the end.
+$gh = $null
 foreach ($name in $Install) {
   $item = $items[$name]
   if (-not $item) { Say "Unknown item '$name' (gh or git)." "Red"; exit 1 }

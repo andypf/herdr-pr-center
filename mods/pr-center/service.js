@@ -114,6 +114,8 @@ class Hub {
     const [agents, tools] = await Promise.all([this.detectAgents(), this.detectTools()]);
     // After the tools: telling WSL from Windows and finding the package manager need the sh.
     const [os, hosts] = await Promise.all([this.detectOs(), tools.gh ? this.detectHosts() : null]);
+    // detectHosts sets ghOld; without gh it does not run, so "too old" goes with it here.
+    if (!tools.gh) this.ghOld = false;
     this.agents = agents;
     this.tools = tools;
     this.os = os;
@@ -175,11 +177,13 @@ class Hub {
     const platform = appWindow()?.platform ?? "linux";
     const u = await this.posix([
       'os=$(uname -s); arch=$(uname -m)',
-      'if [ "$os" = Darwin ]; then echo "macos|macOS $(sw_vers -productVersion 2> /dev/null)|$arch|"',
-      'elif [ "$os" = Linux ]; then [ -r /etc/os-release ] && . /etc/os-release; echo "linux|${PRETTY_NAME:-Linux}|$arch|${ID:-} ${ID_LIKE:-}"',
+      'if [ "$os" = Darwin ]; then echo "macos|$arch||macOS $(sw_vers -productVersion 2> /dev/null)"',
+      'elif [ "$os" = Linux ]; then [ -r /etc/os-release ] && . /etc/os-release; echo "linux|$arch|${ID:-} ${ID_LIKE:-}|${PRETTY_NAME:-Linux}"',
       'else echo "windows|||"; fi',
     ].join("\n"), [], { timeout: 15000 }).catch(() => null);
-    let [kind, name, arch, ids] = u?.code === 0 ? u.stdout.trim().split("|") : [platform === "windows" ? "windows" : platform, "", "", ""];
+    // "kind|arch|ids|name": the name last, so a "|" in PRETTY_NAME stays in the name.
+    const [k, a0, i0, ...rest] = u?.code === 0 ? u.stdout.trim().split("|") : [];
+    let kind = k ?? (platform === "windows" ? "windows" : platform), arch = a0 ?? "", ids = i0 ?? "", name = rest.join("|");
     if (!["windows", "macos", "linux"].includes(kind)) kind = platform;
     const wsl = platform === "windows" && kind === "linux";
     if (kind === "windows") {
@@ -277,6 +281,11 @@ class Hub {
   // The argv that installs (or updates) `items` ("gh", "git") and, with gh among them, logs it
   // in, for a Herdr tab on this computer: the PowerShell script on Windows, the sh one elsewhere
   // (WSL: with the script's Linux path). null when no known package manager is there.
+  // The path is this computer's (appHome), and so is the tab: openLocalTab only uses a space
+  // without a machine or makes one with machine "" (this computer), never a remote one, also
+  // when a remote space is shown. this.os is this computer's too (detectOs runs exec without
+  // `on`). The one other place is WSL as "This computer": exec and the tab run in the distro,
+  // appHome stays on Windows, hence wslpath.
   async setupArgv(items) {
     const os = this.os;
     if (!os?.pm || !items.length) return null;
