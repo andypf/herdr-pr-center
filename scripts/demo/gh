@@ -1,0 +1,22 @@
+#!/bin/sh
+# A fake gh for the demo (scripts/demo.sh): fixed answers from the JSON next to it, nothing
+# leaves this computer. Anything it does not know fails, as a real gh without access would.
+dir=$(cd "$(dirname "$0")" && pwd)
+case "$1" in
+  --version) echo "gh version 2.80.0 (demo)"; exit 0 ;;
+esac
+case "$1 $2" in
+  "auth status") cat "$dir/auth.json"; exit 0 ;;
+  "api graphql")
+    case "$*" in
+      *"a=is:pr is:closed"*) cat "$dir/closed.json" ;;
+      # Only the My PRs search starts like this; the follow-up searches hold "-author:@me".
+      *"q=is:pr is:open author:@me"*) cat "$dir/mine.json" ;;
+      *"review-requested:@me"*) cat "$dir/requested.json" ;;
+      *"reviewed-by:@me -author"*) cat "$dir/reviewed.json" ;;
+      *) cat "$dir/empty.json" ;;
+    esac
+    exit 0 ;;
+esac
+echo "demo gh: $*" >&2
+exit 1

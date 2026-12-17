@@ -671,3 +671,14 @@ branch that returns nothing, a handler that throws, or a scene with nothing to c
 not lay anything out or check GPUI's method signatures: `herdr-app check` and a look in the app
 still matter.
 
+## Screenshots
+
+`preview.png` and `docs/detail.png` come from `scripts/demo.sh`: a Herdr home with the panel from
+this checkout, example PRs from `scripts/demo/make.mjs` (times relative to now) and a fake `gh`
+(`scripts/demo/gh`) that answers from them, so nothing real shows and nothing goes to GitHub.
+Start it with `HERDR_APP_HOME=<folder> herdr-app`; it opens a second window of the running Herdr
+(the terminals on the left are your own, from herdr-core: crop to the panel). The pictures are
+the panel's 1124 × 1640 px at the right edge of `herdr-app shot`: the list with *My PRs* open
+(`pr-center.mine`), and `acme/api#412` (`pr-center.focus`, `pr-center.open`). Close the demo with
+`HERDR_APP_HOME=<folder> herdr-app do window.close`.
+
