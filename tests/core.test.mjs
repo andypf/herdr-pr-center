@@ -1520,4 +1520,5 @@ test("an assumption is at most minor until a check confirms it; ticked ones are 
   assert.deepEqual(core.uncheckedTicked({ ...ticked, selected: { c1: true } }).comments, [], "nothing to say without a ticked assumption");
   const refuted = core.applyChecks({ ...r, selected: { c0: true }, checks: r.checks.map((k) => ({ ...k, status: "refuted", by: "search" })) });
   assert.deepEqual(core.uncheckedTicked({ ...refuted, selected: { c0: true } }).comments, [], "a refuted one is said on its card, not here");
+  assert.deepEqual([refuted.inline_comments[0].severity, refuted.inline_comments[0].claimed], ["minor", undefined], "refuted: no claim left to show");
 });

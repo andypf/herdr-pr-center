@@ -2064,7 +2064,8 @@ export function applyChecks(review, config = DEFAULT_CONFIG, changed = null) {
   const inline_comments = review.inline_comments.map((c) => {
     const k = by.get(c.id);
     if (!k || k.status === "open" || k.status === "unclear" || k.status === "manual") return c;
-    if (k.status === "refuted") { selected[c.id] = false; return { ...c, refuted: { by: k.by, note: k.note ?? null, check: k.id } }; }
+    // Refuted: what the agent claimed no longer matters, so the card shows no capped severity.
+    if (k.status === "refuted") { selected[c.id] = false; return { ...c, refuted: { by: k.by, note: k.note ?? null, check: k.id }, claimed: undefined }; }
     // Confirmed: no longer an assumption, so the severity the agent gave it comes back.
     const next = { ...c, basis: "verified", refuted: undefined, severity: c.claimed ?? c.severity, claimed: undefined };
     if (c.basis === "assumption") selected[c.id] = preselected(next, config);
