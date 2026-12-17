@@ -685,11 +685,11 @@ test("every prompt forbids reading files and secrets, also with the person's own
   assert.doesNotMatch(core.chatPrompt(c, { entry, metadata: "{}", diff: "", question: "Why?" }), /approvable" to false/);
 });
 
-test("review context: diff by default, a read-only checkout for each agent", async () => {
-  assert.equal(core.DEFAULT_CONFIG.review_context, "diff");
-  assert.equal(core.normalizeConfig({ review_context: "everything" }).review_context, "diff");
-  assert.equal(core.normalizeConfig({ review_context: "repo" }).review_context, "repo");
-  assert.ok(core.configWarnings({ review_context: "x" }).some((w) => /review_context/.test(w)));
+test("review context: retired, ignored without a warning; a read-only checkout for each agent", async () => {
+  assert.equal("review_context" in core.DEFAULT_CONFIG, false);
+  assert.equal("review_context" in core.normalizeConfig({ review_context: "repo" }), false);
+  assert.deepEqual(core.configWarnings({ review_context: "repo" }), [], "an old config.json raises no warning");
+  assert.ok(core.configWarnings({ no_such_key: 1 }).some((w) => /no_such_key: unknown/.test(w)), "unknown keys still do");
   assert.equal(core.cloneUrl("https://github.example.com/acme/api/pull/7/files"), "https://github.example.com/acme/api");
   assert.equal(core.cloneUrl("nope"), null);
 
@@ -1375,7 +1375,7 @@ test("the cost log: runs of 30 days, a 7-day summary, runs without a cost counte
 test("the settings list what config.json changes beyond them", () => {
   assert.deepEqual(core.advancedChanges(core.DEFAULT_CONFIG), []);
   const c = core.normalizeConfig({ max_diff_kb: 800, max_review_cost_usd: 5, review_context: "repo", expanded_width: 600 });
-  assert.deepEqual(core.advancedChanges(c), [["max_diff_kb", 800], ["expanded_width", 600]], "shown ones and review_context stay out");
+  assert.deepEqual(core.advancedChanges(c), [["max_diff_kb", 800], ["expanded_width", 600]], "shown ones and retired ones stay out");
   for (const k of core.SETTINGS_KEYS) assert.ok(k in core.DEFAULT_CONFIG, k);
   assert.equal(core.modelLabel("sonnet"), "Sonnet");
   assert.equal(core.modelLabel("claude-x-1"), "claude-x-1");
@@ -1521,4 +1521,19 @@ test("an assumption is at most minor until a check confirms it; ticked ones are 
   const refuted = core.applyChecks({ ...r, selected: { c0: true }, checks: r.checks.map((k) => ({ ...k, status: "refuted", by: "search" })) });
   assert.deepEqual(core.uncheckedTicked({ ...refuted, selected: { c0: true } }).comments, [], "a refuted one is said on its card, not here");
   assert.deepEqual([refuted.inline_comments[0].severity, refuted.inline_comments[0].claimed], ["minor", undefined], "refuted: no claim left to show");
+});
+
+test("docs/configuration.md names every setting and every mod command", async () => {
+  const fs = await import("node:fs");
+  const doc = fs.readFileSync(new URL("../docs/configuration.md", import.meta.url), "utf8");
+  // A table row's first cell may name several keys: "`a` / `b` / `c`".
+  const documented = new Set(doc.split("\n").filter((l) => l.startsWith("| `")).flatMap((l) => [...l.split("|")[1].matchAll(/`([a-z_]+)`/g)].map((m) => m[1])));
+  assert.deepEqual(Object.keys(core.DEFAULT_CONFIG).filter((k) => !documented.has(k)), [], "every key in DEFAULT_CONFIG has a row");
+  assert.deepEqual([...documented].filter((k) => !(k in core.DEFAULT_CONFIG)), [], "no row for a key the code does not have");
+  const main = fs.readFileSync(new URL("../mods/pr-center/main.js", import.meta.url), "utf8");
+  const commands = new Set([...main.matchAll(/command === "([a-z_]+)"/g)].map((m) => m[1]));
+  const listed = doc.slice(doc.indexOf("The mod commands"));
+  for (const c of commands) assert.ok(listed.includes(`\`${c}\``), `command ${c} is in the list`);
+  const mod = JSON.parse(fs.readFileSync(new URL("../mods/pr-center/mod.json", import.meta.url), "utf8"));
+  for (const p of mod.palette) assert.ok(commands.has(p.command.replace(/^pr-center\./, "")), `palette ${p.title} has a handler`);
 });

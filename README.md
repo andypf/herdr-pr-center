@@ -30,7 +30,8 @@ terminals.
 
 ## Requirements
 
-- Herdr desktop app 0.1.21 or newer (macOS or Linux)
+- Herdr desktop app 0.1.21 or newer, on macOS or Linux. Windows: the panel and its setup check
+  support it (reviews run in `sh` from Git for Windows or WSL), but it is not tested there yet
 - [GitHub CLI](https://cli.github.com), logged in: `gh auth login` (and `gh auth login -h
   <host>` for GitHub Enterprise)
 - One review agent: [Claude Code](https://claude.com/claude-code) (default),
@@ -44,15 +45,34 @@ Paste this into the agent you use in Herdr:
 Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/andypf/herdr-pr-center
 ```
 
+Or with the install script (macOS, Linux):
+
+```sh
+git clone https://github.com/andypf/herdr-pr-center
+sh herdr-pr-center/scripts/link.sh
+```
+
+It copies the mod into `~/.config/herdr-app/mods/`, binds `cmd-shift-g` (Linux: `ctrl-shift-g`)
+to the panel if that key is free, and checks the mod with `herdr-app check`. To update:
+`git -C herdr-pr-center pull`, then run it again.
+
 Or by hand:
 
 ```sh
 git clone https://github.com/andypf/herdr-pr-center
+mkdir -p ~/.config/herdr-app/mods
 cp -R herdr-pr-center/mods/pr-center ~/.config/herdr-app/mods/
 ```
 
-and merge [`keys.json`](keys.json) into `~/.config/herdr-app/keys.json` (Linux: `ctrl-shift-g`).
-Herdr docks the panel on the right.
+and add the shortcut from [`keys.json`](keys.json) under `"global"` in
+`~/.config/herdr-app/keys.json` (Linux: `ctrl-shift-g`).
+
+Herdr docks the panel on the right. Until `gh`, its login and a review agent are there, it shows
+a setup checklist instead of the list, with a button for what it can install.
+
+**Uninstall:** `sh herdr-pr-center/scripts/link.sh --unlink` removes the mod and its shortcut
+(or delete `~/.config/herdr-app/mods/pr-center`). Your settings and reviews stay in
+`~/.config/herdr-app/data/pr-center/`; delete that folder too to remove everything.
 
 ## Use
 
@@ -65,6 +85,7 @@ Herdr docks the panel on the right.
 | *Review now* | Start a review; the footer shows its progress, *Stop review* ends it |
 | *Approve* / *Post 3 comments* | Post to GitHub (click twice to confirm) |
 | `?` | All keys |
+| Command palette | *PR Center:* toggle, My PRs, search, refresh, settings, edit `config.json` |
 
 Single keys only move around: a review or a post always needs a button, so typing into the
 wrong window cannot cost money or post anything.
@@ -134,6 +155,23 @@ not ticked.
 
 **How a review runs**, step by step (what is loaded, when a model runs, with which tools, what
 it costs): [`docs/how-reviews-work.md`](docs/how-reviews-work.md).
+
+## When something is wrong
+
+- **The setup checklist stays:** each row says what is missing and how to fix it; *Check again*
+  after fixing it by hand.
+- **No PRs, or fewer than on GitHub:** the status line says how many accounts are searched; an
+  account whose search failed gets a line of its own with the reason. "PRs hidden by single
+  sign-on" means an organization hides its PRs until you grant access: a click opens the page.
+  `gh auth status` shows which accounts `gh` can use.
+- **A review fails at once:** the review agent may be installed but not logged in. The setup check
+  warns when the agent's own status says so (*Log in* opens a tab for it); otherwise run it once
+  in a terminal (`claude`, `codex` or `opencode`) and log in, then *Review now* again.
+- **A review says something odd:** each review keeps what the agent got and said in
+  `~/.config/herdr-app/data/pr-center/jobs/<pr>-<time>/` (`prompt.txt`, `agent.out`); what the
+  other files are is in [`docs/how-reviews-work.md`](docs/how-reviews-work.md#the-job-folder).
+- **The panel does not show or shows an error:** `herdr-app status` names errors in mods;
+  `herdr-app check ~/.config/herdr-app/mods/pr-center` checks this one.
 
 ## Privacy and trust
 

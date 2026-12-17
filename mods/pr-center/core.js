@@ -36,9 +36,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   ui_language: "en",
   auto_review: false,
   only_new_since_start: true,
-  // No longer read: every review runs on the diff only and hands what it needs from the rest of
-  // the repository over as checks (kept so older config files stay valid).
-  review_context: "diff",
   // Checks outside the diff: the review runs on the diff alone and asks for the checks it needs;
   // the panel runs their searches in the PR's files for free, and what a search cannot settle
   // an agent checks in the repository after the person allowed it (verify_auto: without
@@ -123,7 +120,6 @@ export function normalizeConfig(raw) {
   out.bot_authors = [...new Set(out.bot_authors.map((l) => l.trim().toLowerCase()).filter(Boolean))];
   if (!["de", "en"].includes(out.ui_language)) out.ui_language = "en";
   if (!AGENTS.includes(out.agent)) out.agent = "claude";
-  if (!CONTEXTS.includes(out.review_context)) out.review_context = "diff";
   const clean = (list) => [...new Set(list.map((r) => r.trim()).filter((r) => REPO_PATTERN.test(r)))];
   // 0.1/0.2 kept exclusions in repos as "-owner/repo"; they count as ignored.
   out.ignore_repos = clean([...out.ignore_repos, ...out.repos.filter((r) => r.trim().startsWith("-"))].map((r) => r.trim().replace(/^-/, "")));
@@ -137,7 +133,8 @@ export function normalizeConfig(raw) {
 
 export const FONT_OFFSET = Object.freeze({ min: -4, max: 10 });
 
-export const CONTEXTS = Object.freeze(["repo", "diff"]);
+// Keys earlier versions read: left in a config.json, they are ignored without a warning.
+export const RETIRED_KEYS = Object.freeze(["review_context"]);
 // The cost limits the settings offer (US dollars per Claude run; 0: none).
 export const COST_LIMITS = Object.freeze([0.5, 1, 2, 5, 0]);
 // The limits the settings offer for a check in the repository (verify_cost_usd; 0: none).
@@ -150,12 +147,12 @@ export function costLimited(config) {
 }
 
 // The keys the settings page shows; every other one that differs from its default is listed
-// under "Advanced" there (review_context is no longer read and stays out).
+// under "Advanced" there.
 export const SETTINGS_KEYS = Object.freeze([
   "agent", "claude_model", "codex_model", "opencode_model", "review_instructions", "repo_guides",
   "auto_review", "verify_auto", "max_parallel_reviews", "max_review_cost_usd", "verify_cost_usd", "verify_model",
   "notifications", "include_drafts",
-  "ui_language", "font_size_offset", "github_hosts", "review_hosts", "ignore_repos", "repos", "review_context",
+  "ui_language", "font_size_offset", "github_hosts", "review_hosts", "ignore_repos", "repos",
 ]);
 
 // The settings changed in config.json that the page does not show, as [key, value].
@@ -494,6 +491,7 @@ export function configWarnings(raw) {
   const out = [];
   const c = normalizeConfig(raw);
   for (const [key, value] of Object.entries(raw)) {
+    if (RETIRED_KEYS.includes(key)) continue;
     if (!(key in DEFAULT_CONFIG)) { out.push(`${key}: unknown setting, ignored`); continue; }
     const def = DEFAULT_CONFIG[key];
     const typeOk = def === null ? value === null || typeof value === "string"
@@ -504,7 +502,6 @@ export function configWarnings(raw) {
   }
   if (typeof raw.ui_language === "string" && raw.ui_language !== c.ui_language) out.push(`ui_language: "${raw.ui_language}" is not en or de, using en`);
   if (typeof raw.agent === "string" && raw.agent !== c.agent) out.push(`agent: "${raw.agent}" is not ${AGENTS.join(", ")}, using claude`);
-  if (typeof raw.review_context === "string" && raw.review_context !== c.review_context) out.push(`review_context: "${raw.review_context}" is not repo or diff, using diff`);
   for (const key of ["repos", "ignore_repos"]) {
     if (!Array.isArray(raw[key])) continue;
     const bad = raw[key].filter((r) => typeof r === "string" && !REPO_PATTERN.test(r.trim()));
