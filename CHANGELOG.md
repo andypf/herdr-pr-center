@@ -59,7 +59,7 @@
   pills narrow *My PRs* like every section, and "+N in hidden repos" beside it says what they
   hide. `mine_query` sets the search, `""` turns it off. One GraphQL search per host, at most
   every 90 s; ignored repos apply at once.
-- *PR Center: Search* in the palette.
+- *PR Center: Search* in the palette; the search (key, icon or palette) opens a folded panel first.
 - **Onboarding.** Until everything the list needs is there, the panel shows a checklist instead:
   review agent, GitHub CLI, GitHub login, on Windows `sh`, and `git` (for the checks' searches
   in the repository; without it reviews still run, *Go on without git* hides the card). Each row is checked (spinner), there (✓ with what was found), missing (✗ with how to

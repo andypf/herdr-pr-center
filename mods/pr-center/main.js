@@ -391,7 +391,10 @@ export default class PrCenter extends View {
     this.searchState = state;
   }
 
+  // From the key, the header's icon or the palette: a folded panel opens first, or the search
+  // would open where nobody sees it.
   openSearch(cx) {
+    if (this.collapsed) this.toggle();
     if (this.page !== "list") this.back(cx);
     this.searchOpen = true;
     this.searchState.focus();
