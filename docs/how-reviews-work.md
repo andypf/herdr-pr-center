@@ -42,7 +42,8 @@ The cost of every run lands in the cost log (*Settings › Costs*, last 7 days).
 
 ## 1. Finding PRs (no model)
 
-Every `poll_interval_seconds` (45 s by default, 15 to 3600) `Hub.poll` runs GraphQL searches with `gh` on every account `gh` is logged into:
+Every `poll_interval_seconds` (45 s by default, 15 to 3600) `Hub.poll` runs GraphQL searches
+with `gh` on every account `gh` is logged into:
 
 - **Asked of you:** `search_query` (`review-requested:@me`), with reviews, CI, labels and who is
   asked since when: what sorts the list into *Needs you*, *Up next* and *When you have time*
