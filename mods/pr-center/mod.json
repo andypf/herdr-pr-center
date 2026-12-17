@@ -5,6 +5,8 @@
   "focusable": true,
   "palette": [
     { "title": "PR Center: Toggle panel", "command": "pr-center.toggle", "words": "github pull request review toggle" },
+    { "title": "PR Center: My PRs", "command": "pr-center.mine", "words": "github pull request my own authored" },
+    { "title": "PR Center: Search", "command": "pr-center.search", "words": "github pull request find filter search" },
     { "title": "PR Center: Refresh now", "command": "pr-center.refresh", "words": "github pull request review refresh" },
     { "title": "PR Center: Open settings", "command": "pr-center.config", "words": "github pull request repos settings config" }
   ]

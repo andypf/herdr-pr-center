@@ -28,6 +28,7 @@ the rest is for config.json only. Changes apply on the next poll (click *updated
 | `poll_interval_seconds` | `45` | Poll interval (15 to 3600) |
 | `search_query` | `is:pr is:open review-requested:@me archived:false` | The base GitHub search |
 | `followup_query` | `is:pr is:open reviewed-by:@me -author:@me archived:false` | The PRs you reviewed, which come back when commits land after your review; `""` turns it off |
+| `mine_query` | `is:pr is:open author:@me archived:false` | Your own open PRs for *My PRs* (where each stands: conflict, CI, changes asked, new comments, approved, waiting); `""` turns the section off |
 | `comment_followup_query` | `is:pr is:open commenter:@me -author:@me -reviewed-by:@me archived:false` | The same for PRs you only commented on: back when commits land after your last comment; `""` turns it off |
 | `include_drafts` | `false` | Show draft PRs (the list's *Drafts* switch) |
 | `max_results` | `50` | PRs per poll and host (1 to 100) |
