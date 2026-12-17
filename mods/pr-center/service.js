@@ -121,6 +121,7 @@ class Hub {
     if (!force && Date.now() - this.detectedAt < DETECT_MS) return;
     this.detectedAt = Date.now();
     const [agents, tools] = await Promise.all([this.detectAgents(), this.detectTools()]);
+    this.agentLogin = await this.detectAgentLogin(agents);
     // After the tools: telling WSL from Windows and finding the package manager need the sh.
     const [os, hosts] = await Promise.all([this.detectOs(), tools.gh ? this.detectHosts() : null]);
     // detectHosts sets ghOld; without gh it does not run, so "too old" goes with it here.
@@ -250,7 +251,20 @@ class Hub {
     if (c.agent === "command") { if (!c.agent_command?.length) out.push("agent"); }
     else if (!Object.values(this.agents).some(Boolean)) out.push("agent");
     else if (this.agents[c.agent] === false) out.push("agent_selected");
+    // Its status says it is not logged in: reviews would fail (a warning, see detectAgentLogin).
+    else if (this.agentLogin?.agent === c.agent && this.agentLogin.ok === false) out.push("agent_login");
     return out;
+  }
+
+  // Whether the chosen agent is logged in, by its own status command (free, at most 15 s):
+  // { agent, ok } with ok true, false or null (unknown). Not asked when it is not installed.
+  async detectAgentLogin(agents) {
+    const agent = this.config.agent, how = core.AGENT_LOGIN[agent];
+    if (!how || !agents?.[agent]) return null;
+    const command = this.config[core.PANEL_AGENTS.find((a) => a.id === agent)?.command] ?? agent;
+    const r = await this.posix('PATH="$HOME/.local/bin:$HOME/.claude/local:$HOME/.opencode/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" "$@"',
+      [command, ...how.status], { timeout: 15000 }).catch(() => null);
+    return { agent, ok: core.agentLoggedIn(agent, r) };
   }
 
   // The installed agent to switch to when the chosen one is missing: Claude Code first.
@@ -1248,6 +1262,13 @@ class Hub {
       // Every post, an approval too, is pinned to the reviewed commit.
       const args = { event: core.REVIEW_EVENTS[kind], body: fallback, comments, commitId: review.oid };
       let folded = comments.filter((c) => !c.anchored).length;
+      const action = { approve: "approved", comment: "commented", request_changes: "changes_requested", draft: "drafted" }[kind];
+      // Already on GitHub (a post that timed out here, a second click elsewhere): not again.
+      if (await this.postedAlready(entry, args)) {
+        this.patchEntry(key, { status: STATUS.DONE, done: { action, at: Date.now(), oid: review.oid, comments: comments.length, folded }, error: null, postError: null });
+        this.say(`${t.posted_already}: ${key}`, "info");
+        return;
+      }
       let r = await this.postReview(entry, core.reviewPayload(args, this.config));
       if (r.code !== 0 && core.anchorRejected(r.stderr + r.stdout) && comments.some((c) => c.anchored)) {
         // GitHub refused an anchor: post everything as one review body instead.
@@ -1255,7 +1276,6 @@ class Hub {
         r = await this.postReview(entry, core.foldedPayload(args, this.config));
       }
       if (r.code !== 0) throw new Error(core.pendingReviewExists(r.stderr + r.stdout) ? t.err_pending_review : this.ghMessage(r));
-      const action = { approve: "approved", comment: "commented", request_changes: "changes_requested", draft: "drafted" }[kind];
       this.patchEntry(key, { status: STATUS.DONE, done: { action, at: Date.now(), oid: review.oid, comments: comments.length, folded }, error: null, postError: null });
       this.say(`${t.toast_posted(action)}: ${key}${folded ? ` · ${t.folded_note(folded)}` : ""}`, "success");
       // A pending review is finished on GitHub: open it there.
@@ -1268,6 +1288,22 @@ class Hub {
       delete this.busy[key];
       this.changed();
     }
+  }
+
+  // The same review of yours on the PR already (core.findPosted), or null: also when GitHub
+  // cannot be asked, so this never stops a post.
+  async postedAlready(entry, args) {
+    const host = entry.pr.host ?? core.hostOf(entry.pr.url);
+    const me = this.laneCtx.meOf(host);
+    if (!me) return null;
+    // One review per line (--jq prints each compact), over every page.
+    const r = await exec(this.gh, ["api", "--hostname", host, "--paginate", `repos/${entry.pr.repo}/pulls/${entry.pr.number}/reviews?per_page=100`,
+      "--jq", ".[] | {user: {login: .user.login}, commit_id, state, body, submitted_at}"], GH_TIMEOUT).catch(() => null);
+    if (r?.code !== 0) return null;
+    let reviews;
+    try { reviews = r.stdout.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l)); } catch { return null; }
+    const bodies = [core.reviewPayload(args, this.config).body, core.foldedPayload(args, this.config).body];
+    return core.findPosted(reviews, { me, oid: args.commitId, event: args.event, bodies });
   }
 
   async postReview(entry, payload) {

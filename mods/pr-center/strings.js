@@ -36,6 +36,10 @@ const en = {
   setup_use_agent: (name) => `Use ${name}`,
   setup_git: "git is not installed (needed to search the repository for the checks)",
   setup_git_skip: "Go on without git",
+  setup_agent_login: (agent) => `${agent} may not be logged in`,
+  setup_agent_login_hint: (agent, cmd) => `Its status says not logged in, so reviews would fail. Log in with: ${cmd}. With an API key from the environment or a provider of your own, ${agent} can work anyway: then hide this.`,
+  setup_agent_login_run: "Log in",
+  setup_agent_login_skip: "It works, hide this",
   setup_git_hint: (cmd, kind) => `${cmd ? `Install it: ${cmd}` : kind === "windows" ? "Install Git for Windows (git-scm.com)"
     : kind === "macos" ? "Install it: xcode-select --install" : "Install git with your package manager"}. Without it reviews still run, but checks outside the diff are left to you.`,
   setup_watching: "Waiting for the setup tab: checking every few seconds…",
@@ -62,7 +66,7 @@ const en = {
   ob_warn_title: "Before your first review",
   // The short status beside a row's title when something is missing.
   ob_status: { agent: "none installed", agent_selected: (name) => `${name} not installed`, gh: "not installed", gh_old: "too old",
-    gh_login: "not logged in", sh: "not found", git: "not installed" },
+    gh_login: "not logged in", sh: "not found", git: "not installed", agent_login: "not logged in?" },
   setup_ok: "found",
   setup_recheck: "Check again",
   setup_checking: "Checking…",
@@ -460,6 +464,7 @@ const en = {
   tip_now_badge_hidden: (n, hidden) => `${n} need${n === 1 ? "s" : ""} you; ${hidden} of them in repos the pills hide`,
   severity_capped: (was) => `The agent said ${was}, but the point rests on code it did not see: at most minor until a check confirms it.`,
   unchecked_ticked: (n) => `${n} ticked comment${n === 1 ? " is an unchecked assumption" : "s are unchecked assumptions"}`,
+  posted_already: "Already on GitHub, not posted again",
   severity: { critical: "critical", major: "major", minor: "minor", nit: "nit" },
 };
 
@@ -486,6 +491,10 @@ const de = {
   setup_use_agent: (name) => `${name} verwenden`,
   setup_git: "git ist nicht installiert (nötig für die Suche im Repository bei Prüfungen)",
   setup_git_skip: "Ohne git weiter",
+  setup_agent_login: (agent) => `${agent} ist vielleicht nicht eingeloggt`,
+  setup_agent_login_hint: (agent, cmd) => `Laut Status nicht eingeloggt, Reviews würden scheitern. Einloggen mit: ${cmd}. Mit einem API-Schlüssel aus der Umgebung oder einem eigenen Anbieter funktioniert ${agent} trotzdem: dann ausblenden.`,
+  setup_agent_login_run: "Einloggen",
+  setup_agent_login_skip: "Funktioniert, ausblenden",
   setup_git_hint: (cmd, kind) => `${cmd ? `Installieren: ${cmd}` : kind === "windows" ? "Git for Windows installieren (git-scm.com)"
     : kind === "macos" ? "Installieren: xcode-select --install" : "git über den Paketmanager installieren"}. Ohne git laufen Reviews weiter, Prüfungen außerhalb des Diffs machst du dann selbst.`,
   setup_watching: "Warte auf den Setup-Tab: prüfe alle paar Sekunden…",
@@ -510,7 +519,7 @@ const de = {
   ob_optional: "Optional: Die Liste geht ohne, manche Reviews nicht.",
   ob_warn_title: "Vor deinem ersten Review",
   ob_status: { agent: "keiner installiert", agent_selected: (name) => `${name} nicht installiert`, gh: "nicht installiert", gh_old: "zu alt",
-    gh_login: "nicht angemeldet", sh: "nicht gefunden", git: "nicht installiert" },
+    gh_login: "nicht angemeldet", sh: "nicht gefunden", git: "nicht installiert", agent_login: "nicht eingeloggt?" },
   setup_ok: "gefunden",
   setup_recheck: "Erneut prüfen",
   setup_checking: "Prüfe…",
@@ -902,6 +911,7 @@ const de = {
   tip_now_badge_hidden: (n, hidden) => `${n} ${n === 1 ? "braucht" : "brauchen"} dich; ${hidden} davon in Repos, die die Pillen ausblenden`,
   severity_capped: (was) => `Der Agent sagte ${was}, aber der Punkt hängt an Code, den er nicht gesehen hat: höchstens klein, bis eine Prüfung ihn bestätigt.`,
   unchecked_ticked: (n) => `${n} angehakte${n === 1 ? "r Kommentar ist eine ungeprüfte Annahme" : " Kommentare sind ungeprüfte Annahmen"}`,
+  posted_already: "Schon auf GitHub, nicht noch einmal gepostet",
   severity: { critical: "kritisch", major: "wichtig", minor: "klein", nit: "nit" },
 };
 

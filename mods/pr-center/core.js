@@ -266,6 +266,40 @@ export function osLabel(os) {
 // Model choices offered for Claude Code; null is its own default. Any model name works in
 // config.json too (claude_model, codex_model, opencode_model as "provider/model").
 // A model's name to show: "Sonnet" for "sonnet", any other id as it is, null for none.
+// Whether the chosen agent is logged in, from its own status command (free, no model): only a
+// clear "not logged in" counts. Each can work without what its status checks (an API key in the
+// environment, Codex with Azure, OpenCode with a provider's key in an env var), so the panel
+// only warns, and the person can wave it off.
+export const AGENT_LOGIN = Object.freeze({
+  claude: { status: ["auth", "status", "--json"], login: ["auth", "login"] },
+  codex: { status: ["login", "status"], login: ["login"] },
+  opencode: { status: ["auth", "list", "--format", "json"], login: ["auth", "login"] },
+});
+
+// true: logged in; false: its status says not; null: unknown (failed, timed out, other output).
+export function agentLoggedIn(agent, r) {
+  if (!r) return null;
+  const out = String(r.stdout ?? ""), err = String(r.stderr ?? "");
+  try {
+    if (agent === "claude") {
+      const j = JSON.parse(out);
+      return typeof j?.loggedIn === "boolean" ? j.loggedIn : null;
+    }
+    if (agent === "opencode") {
+      if (r.code !== 0) return null;
+      const j = JSON.parse(out);
+      return Array.isArray(j) ? j.length > 0 : null;
+    }
+  } catch {
+    return null;
+  }
+  if (agent === "codex") {
+    if (/not logged in/i.test(`${out}\n${err}`)) return false;
+    return r.code === 0 ? true : null;
+  }
+  return null;
+}
+
 export const modelLabel = (id) => (id ? MODELS.find((m) => m.id === id)?.label ?? id : null);
 
 export const MODELS = Object.freeze([
@@ -2333,6 +2367,21 @@ export function commentBody(c, config = DEFAULT_CONFIG, anchored = Boolean(c.anc
 // The review events the panel posts: approve, comment, request changes, or none (a pending
 // review the person finishes on GitHub).
 export const REVIEW_EVENTS = Object.freeze({ approve: "APPROVE", comment: "COMMENT", request_changes: "REQUEST_CHANGES", draft: null });
+
+// A review of yours on GitHub that is this post already: same commit, same kind, same text,
+// submitted in the last `withinMs`. A post that timed out on our side, or a second click
+// somewhere, must not put the same review on the PR twice (GitHub cannot delete one).
+// `reviews`: GET …/pulls/{n}/reviews; `bodies`: the texts this post may go with (normal, folded).
+const REVIEW_STATE = Object.freeze({ APPROVE: "APPROVED", COMMENT: "COMMENTED", REQUEST_CHANGES: "CHANGES_REQUESTED" });
+export function findPosted(reviews, { me, oid, event, bodies = [], now = Date.now(), withinMs = 10 * 60000 }) {
+  const login = String(me ?? "").toLowerCase();
+  if (!login || !oid || !Array.isArray(reviews)) return null;
+  const state = event ? REVIEW_STATE[event] : "PENDING";
+  const texts = new Set(bodies.map((b) => String(b ?? "").replace(/\r\n/g, "\n").trim()));
+  return reviews.find((r) => String(r?.user?.login ?? "").toLowerCase() === login && r.commit_id === oid && r.state === state
+    && texts.has(String(r.body ?? "").replace(/\r\n/g, "\n").trim())
+    && (state === "PENDING" || now - (Date.parse(r.submitted_at) || 0) <= withinMs)) ?? null;
+}
 
 // The body of POST /repos/{owner}/{repo}/pulls/{n}/reviews.
 export function reviewPayload({ event, body, comments, commitId }, config = DEFAULT_CONFIG) {

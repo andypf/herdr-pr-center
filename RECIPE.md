@@ -659,3 +659,15 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   "Re-run" in the recommendation box; the settings page has no footer and the repository list
   last.
 - `cmd-shift-g` collapses the panel to the counter rail and expands it again.
+
+## Tests of the view
+
+`tests/render.test.mjs` builds the panel under Node with stand-ins for `herdr`, `gpui-kit` and
+`gpui-base` (`tests/render/stub.mjs`, wired by `tests/render/hooks.mjs` with
+`module.registerHooks`), for every page and state from its own fixtures (list with every
+section, each detail status, checks, a follow-up, a question, an own PR, settings, onboarding,
+the rail), and runs every handler it registered. It fails on an undefined child, a `when()`
+branch that returns nothing, a handler that throws, or a scene with nothing to click. It does
+not lay anything out or check GPUI's method signatures: `herdr-app check` and a look in the app
+still matter.
+

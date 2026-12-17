@@ -44,6 +44,11 @@
 
 ### New
 
+- **The setup check asks whether the review agent is logged in**, by its own status command
+  (free, no model): `claude auth status`, `codex login status`, `opencode auth list`. Only a clear
+  "not logged in" warns, in yellow and without stopping the list: *Log in* opens a tab with the
+  agent's login, *It works, hide this* is for an API key from the environment or a provider of
+  your own (which the status commands do not see).
 - **My PRs:** your own open PRs in a folded section of their own (*PR Center: My PRs* in the
   palette opens it), each with where it stands, the first that applies: *Merge conflict*, *CI
   failed*, *Changes requested*, *New comments* (by someone else after your last commit; bots and
@@ -137,6 +142,10 @@
 
 ### Fixed
 
+- **A review is never posted twice.** Before posting, the panel looks for the same review of yours
+  on GitHub (same commit, kind and text, the last 10 minutes); if it is there, it is marked as
+  posted instead (in #4 one review went out twice, 11 s apart). When GitHub cannot be asked, it
+  posts as before.
 - **An assumption is never posted as Major.** A comment on code the agent did not see is at most
   *minor* (marked ↓, the tooltip says what the agent claimed), whatever the agent wrote; a check
   that confirms it gives the severity back.
