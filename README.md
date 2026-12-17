@@ -132,6 +132,9 @@ colleagues or Copilot's reviewer) and does not raise their points again. A sugge
 line an open thread is about anyway shows **Discussed by @ann** (a click opens the thread) and is
 not ticked.
 
+**How a review runs**, step by step (what is loaded, when a model runs, with which tools, what
+it costs): [`docs/how-reviews-work.md`](docs/how-reviews-work.md).
+
 ## Privacy and trust
 
 - A check in the repository reads the PR's files. Claude Code and OpenCode can read only that
@@ -156,6 +159,7 @@ node --test tests/*.test.mjs   # unit tests
 sh tests/worker-smoke.sh       # workers against a fake gh and agent
 ```
 
+The review's whole flow is in [`docs/how-reviews-work.md`](docs/how-reviews-work.md).
 `mods/pr-center/` holds the view (`main.js`), the poller and jobs (`service.js`), the pure
 logic (`core.js`), the UI text (`strings.js`) and the workers (`bin/`). How it all works and
 the pitfalls are in [`RECIPE.md`](RECIPE.md), changes in [`CHANGELOG.md`](CHANGELOG.md).
