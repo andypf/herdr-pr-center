@@ -14,7 +14,6 @@ the rest is for config.json only. Changes apply on the next poll (click *updated
 | `claude_model` / `codex_model` / `opencode_model` | `null` | The model; `null` uses the agent's default. OpenCode takes `"provider/model"` |
 | `review_instructions` | `"Write all review comments (summary, overall comment and inline comments) in English."` | Your instructions for the agent |
 | `review_language` / `ui_language` | `English` / `en` | Language of the review's text (`{{language}}` in prompts), and of the panel (`en`, `de`) |
-| `review_context` | `diff` | No longer used: every review reads the diff only and hands what it needs from the rest of the repository over as checks |
 | `verify_auto` | `false` | Checks outside the diff that a search cannot settle: `false` asks first (*Check in the repository* / *I'll check it myself*), `true` starts the check at once |
 | `verify_cost_usd` | `0.5` | Cost limit of a check in the repository (Claude Code, `--max-budget-usd`; *Limit per check* in the settings); `0` for none |
 | `verify_model` | `sonnet` | The model of a check in the repository (Claude Code); `""` for the review's (Settings > Costs) |
@@ -56,6 +55,12 @@ point.
 panel or editing the config keeps it, restarting Herdr starts over.
 
 The mod commands, for `keys.json` (e.g. `"alt-p": "pr-center.open"`): `toggle`, `expand`,
-`collapse`, `show` (open the PR of the last toast), `closed`, `refresh`, `search`, `next`, `prev`,
-`open`, `back`, `review`, `stop`, `approve`, `comment`, `request_changes` (`stop` and the last three twice
-to confirm, like the buttons), `settings`, `config`, `font_larger`, `font_smaller`, `focus`.
+`collapse`, `show` (open the PR of the last toast), `closed`, `mine` (unfold *My PRs*), `later`
+(fold or unfold *When you have time*; `older` still works), `refresh`, `search`, `next`, `prev`,
+`open`, `back`, `review`, `stop`, `approve`, `comment`, `request_changes` (`stop` and the last
+three twice to confirm, like the buttons), `settings` (open the settings page), `config` (open
+`config.json` in your editor), `font_larger`, `font_smaller`, `focus`.
+
+`review_context` (0.3 and before) is no longer read: every review reads the diff only and hands
+what it needs from the rest of the repository over as checks. Left in a config.json, it is
+ignored.

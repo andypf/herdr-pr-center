@@ -210,7 +210,11 @@ export default class PrCenter extends View {
       // Like the buttons: the first call arms, a second within four seconds posts.
       const entry = this.page === "detail" ? this.hub.state.prs[this.openKey] : null;
       if (entry?.review && !(entry.pr.own && command !== "comment")) this.submit(entry.key, command, cx);
-    } else if (command === "settings") this.openSettings(cx);
+    } else if (command === "settings") {
+      // From the palette (or a key): the settings page, shown; it does not close an open one.
+      if (this.collapsed) this.toggle();
+      if (this.page !== "settings") this.openSettings(cx);
+    }
     else if (command === "older" || command === "later") this.toggleSection("later", cx);
     else if (command === "font_larger") this.fontBy(1);
     else if (command === "font_smaller") this.fontBy(-1);
@@ -226,9 +230,13 @@ export default class PrCenter extends View {
       try { saved = JSON.parse(localStorage.getItem("prc.width") ?? "null"); } catch { saved = null; }
       const px = saved?.config === c.expanded_width && saved.px > 0 ? saved.px : c.expanded_width;
       run("layout.resize", { id, px });
+      // The width the layout is going to: a command right after (expand, then open the
+      // settings) sees the panel as it will be, not as it was. on_size_change corrects it.
+      this.width = px;
     } else {
       if (this.width) localStorage.setItem("prc.width", JSON.stringify({ px: Math.round(this.width), config: c.expanded_width }));
       run("layout.resize", { id, px: c.collapsed_width });
+      this.width = c.collapsed_width;
     }
   }
 

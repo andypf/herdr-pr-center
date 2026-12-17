@@ -146,6 +146,17 @@
   on GitHub (same commit, kind and text, the last 10 minutes); if it is there, it is marked as
   posted instead (in #4 one review went out twice, 11 s apart). When GitHub cannot be asked, it
   posts as before.
+- **Palette:** *PR Center: Settings* opens the settings page (it used to say "Open settings" and
+  open `config.json`); *PR Center: Edit config.json* does that now. From the palette the
+  settings page opens (a folded panel unfolds) and an open one stays open.
+- **Commands right after folding or unfolding** (*Settings*, *Search*, *My PRs*) see the panel as
+  it is going to be: a second command no longer folds it again.
+- **Install:** the README's manual install creates `mods/` first (without it, `cp -R` put the
+  mod's files straight into `mods/`); `scripts/link.sh` is the first way described, works without
+  `rsync`, and `--unlink` removes the shortcut too.
+- `review_context` is retired: left in a config.json it is ignored without a warning.
+- `docs/configuration.md` lists the `mine` and `later` commands; a test keeps every setting,
+  command and palette entry documented.
 - **An assumption is never posted as Major.** A comment on code the agent did not see is at most
   *minor* (marked ↓, the tooltip says what the agent claimed), whatever the agent wrote; a check
   that confirms it gives the severity back.

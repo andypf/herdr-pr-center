@@ -8,6 +8,7 @@
     { "title": "PR Center: My PRs", "command": "pr-center.mine", "words": "github pull request my own authored" },
     { "title": "PR Center: Search", "command": "pr-center.search", "words": "github pull request find filter search" },
     { "title": "PR Center: Refresh now", "command": "pr-center.refresh", "words": "github pull request review refresh" },
-    { "title": "PR Center: Open settings", "command": "pr-center.config", "words": "github pull request repos settings config" }
+    { "title": "PR Center: Settings", "command": "pr-center.settings", "words": "github pull request repos settings preferences options" },
+    { "title": "PR Center: Edit config.json", "command": "pr-center.config", "words": "github pull request settings config json file editor" }
   ]
 }
