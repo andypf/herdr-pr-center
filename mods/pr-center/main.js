@@ -747,6 +747,12 @@ export default class PrCenter extends View {
     const login = () => { this.openLocalTab("gh login", [h.gh, "auth", "login"]); h.watchSetup(); };
     const save = (patch) => (cx) => cx.spawn(async (cx) => { await h.setConfig(patch); cx.notify(); });
     const gitLabel = kind === "windows" ? s.setup_git_install_windows : s.setup_git_install;
+    // The chosen agent's own login, in a tab of this computer.
+    const loginArgv = () => {
+      const a = core.PANEL_AGENTS.find((x) => x.id === h.config.agent);
+      return [h.config[a?.command] ?? h.config.agent, ...(core.AGENT_LOGIN[h.config.agent]?.login ?? [])];
+    };
+    const loginCommand = () => loginArgv().join(" ");
     return {
       gh: [s.setup_gh, s.setup_gh_hint(cmd("gh"), kind), can ? [[s.setup_gh_install, install(["gh"])]] : []],
       gh_old: [s.setup_gh_old, s.setup_gh_old_hint(cmd("gh_update")), can ? [[s.setup_gh_update, install(["gh"])]] : []],
@@ -755,6 +761,9 @@ export default class PrCenter extends View {
       git: [s.setup_git, s.setup_git_hint(cmd("git"), kind),
         [...(can ? [[gitLabel, install(["git"])]] : []), [s.setup_git_skip, (cx) => { localStorage.setItem("prc.gitSkipped", "1"); cx.notify(); }]]],
       agent: [s.setup_agent, s.setup_agent_hint, []],
+      agent_login: [s.setup_agent_login(label(h.config.agent)), s.setup_agent_login_hint(label(h.config.agent), loginCommand()),
+        [[s.setup_agent_login_run, () => { this.openLocalTab(`${label(h.config.agent)} login`, loginArgv()); h.watchSetup(); }],
+          [s.setup_agent_login_skip, (cx) => { localStorage.setItem("prc.loginSkipped", h.config.agent); cx.notify(); }]]],
       agent_selected: [s.setup_agent_selected(label(h.config.agent)), s.setup_agent_selected_hint(other && label(other)),
         other ? [[s.setup_use_agent(label(other)), save({ agent: other })]] : []],
     };
@@ -833,6 +842,7 @@ export default class PrCenter extends View {
     if (!checked) rows.push(row("agent", s.ob_agent, "checking", s.ob_checking));
     else if (p.has("agent")) rows.push(row("agent", s.ob_agent, "red", null, "agent"));
     else if (p.has("agent_selected")) rows.push(row("agent", s.ob_agent, "red", null, "agent_selected"));
+    else if (p.has("agent_login") && !this.loginSkipped()) rows.push(row("agent", s.ob_agent, "warn", label(c.agent), "agent_login"));
     else rows.push(row("agent", s.ob_agent, "ok", c.agent === "command" ? s.ob_own_command : label(c.agent)));
     // 2. gh, new enough. 3. Its login.
     const logins = (h.hosts ?? []).filter((x) => x.ok).map((x) => `${x.login} @ ${x.host}`).join(", ");
@@ -887,13 +897,22 @@ export default class PrCenter extends View {
       .when(checked && !ready, (el) => el.child(this.recheckButton(t)));
   }
 
-  // Above the list, once the onboarding is done: what only stops some reviews (sh, git).
+  // "It works, hide this" on the login warning: for the agent it was said for, until the status
+  // says logged in (then it is cleared, so a later logout warns again).
+  loginSkipped() {
+    const login = this.hub.agentLogin;
+    if (login?.ok === true) localStorage.removeItem("prc.loginSkipped");
+    return localStorage.getItem("prc.loginSkipped") === this.hub.config.agent;
+  }
+
+  // Above the list, once the onboarding is done: what only stops some reviews (sh, git, the
+  // agent's login).
   warnCard(t) {
     // Without git reviews still run, only the checks' free searches don't: once waved off, the
     // card leaves it out until git is there.
     if (this.hub.tools?.git) localStorage.removeItem("prc.gitSkipped");
     const skipGit = localStorage.getItem("prc.gitSkipped") === "1";
-    const warns = this.hub.setupProblems().filter((p) => p === "sh" || (p === "git" && !skipGit));
+    const warns = this.hub.setupProblems().filter((p) => p === "sh" || (p === "git" && !skipGit) || (p === "agent_login" && !this.loginSkipped()));
     if (!warns.length) return null;
     const fixes = this.setupFixes();
     return v_flex().id("prc-setup-warn").flex_none().mx(8).mt(8).p(10).gap(8).rounded(8)
