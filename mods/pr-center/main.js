@@ -1634,7 +1634,9 @@ export default class PrCenter extends View {
       .child(v_flex().flex_1().min_w(0).gap(5)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_none().text_size(this.s.tiny).text_color(t.dim).child(c.id))
-          .child(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold().text_color(sev).bg(alpha(sev, "1f")).child(this.t.severity[c.severity]))
+          .child(div().id(`prc-sev-${c.id}`).flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold().text_color(sev).bg(alpha(sev, "1f"))
+            .when(Boolean(c.claimed), (el) => el.tooltip(this.t.severity_capped(this.t.severity[c.claimed])))
+            .child(c.claimed ? `${this.t.severity[c.severity]} ↓` : this.t.severity[c.severity]))
           .when(c.source === "chat" || Boolean(c.edited), (el) => el.child(div().flex_none().px(7).rounded(999).text_size(this.s.tiny).font_semibold()
             .text_color(t.accent).bg(alpha(t.accent, "1f")).child(c.source === "chat" ? this.t.comment_new : this.t.comment_edited)))
           // One status pill, the one that matters most: a check found no issue, an open thread
@@ -1730,6 +1732,17 @@ export default class PrCenter extends View {
     const posts = r && [STATUS.READY_APPROVABLE, STATUS.READY_CHANGES_NEEDED].includes(entry.status) && busy !== "posting";
     const summary = posts ? [r.inline_comments.length ? s.sum_comments(n, r.inline_comments.length) : null,
       r.overall_comment ? s.sum_overall : s.sum_no_overall, r.oid ? s.sum_commit(r.oid.slice(0, 7)) : null].filter(Boolean).join(" · ") : null;
+    // Ticked comments that rest on an unchecked assumption: said before they go out, with the
+    // check in the repository that would settle them, where one can.
+    const unchecked = posts ? core.uncheckedTicked(r) : { comments: [], checks: [] };
+    const canCheck = unchecked.checks.length > 0 && Boolean(r.checkout) && !entry.verifying && !this.hub.verifyStarting?.has(key);
+    const warn = unchecked.comments.length ? h_flex().id("prc-unchecked").w_full().gap(6).items_center().justify_center().flex_wrap()
+      .text_size(this.s.small).text_color(t.attention)
+      .child(div().child(`⚠ ${s.unchecked_ticked(unchecked.comments.length)}`))
+      .when(canCheck, (el) => el.child(this.textButton(t, "prc-unchecked-check", s.verify_run(this.verifyLimit()),
+        (cx) => cx.spawn(async (cx) => { await this.hub.verifyAgain(key, unchecked.checks.map((k) => k.id)); cx.notify(); }),
+        { compact: true, tooltip: s.verify_run_hint })))
+      : null;
     // A review that ended while this page was open says so here, and leads up to its result.
     const ended = this.finished?.key === key ? this.finished : null;
     return v_flex().flex_none().p(10).gap(5).border_t(1).border_color(t.border)
@@ -1738,6 +1751,7 @@ export default class PrCenter extends View {
         .accessibility_label(ended.ok ? s.review_ready : s.review_failed_above).on_mouse_down("left", stop)
         .on_click((_e, cx) => { this.detailScroll.scroll_to_item(1); this.finished = null; cx.notify(); })
         .child(ended.ok ? s.review_ready : s.review_failed_above)))
+      .when(Boolean(warn), (el) => el.child(warn))
       .when(Boolean(summary), (el) => el.child(div().w_full().pb(2).text_center().text_size(this.s.small).text_color(t.dim).truncate().child(summary)))
       .child(main)
       .when(more.length > 0, (el) => el.child(h_flex().w_full().flex_wrap().justify_center().gap(4).children(more)));

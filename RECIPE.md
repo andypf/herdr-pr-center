@@ -528,6 +528,11 @@ help), *strong border* = `input`. Text on a filled color is the theme's own `bac
   optional ones nullable (`null` added to `type` and `enum`), which the normalizers read as left
   out. "Always" (`verify_auto`) starts a check by itself only where its limit holds
   (`verifyLimited`: Claude Code with `verify_cost_usd` > 0); with the others it asks.
+- An inline comment with `basis: "assumption"` is at most minor (`normalizeComments`; `claimed`
+  keeps the agent's severity, back once a check confirms it): its pill reads "minor ↓" with a
+  tooltip. Above the footer's summary, "⚠ N ticked comments are unchecked assumptions" in
+  `blocked` (`core.uncheckedTicked`), and "Check in the repository · at most $0.50" beside it
+  when a check for them is open or left to the person (`Hub.verifyAgain` reopens those).
 - The checks card (`checksCard`) words each check by `core.checkVerdict`: with a comment "No
   issue" / "Confirmed"; without one (other uses of what the PR changed; `normalizeChecks` fixes
   their outcomes: no use found is settled, a use found is open, whatever the agent wrote) "No
