@@ -7,7 +7,7 @@ runs, which tools it gets, and what it costs. Function and file names point into
 ## At a glance
 
 ```text
-  poll (every 45 s)              no model    gh search: PRs asked of you, follow-ups, your own
+  poll (45 s by default)         no model    gh search: PRs asked of you, follow-ups, your own
         │
   Review now / auto review       no model    service.startReview: job folder, prompt pieces
         │
@@ -42,8 +42,7 @@ The cost of every run lands in the cost log (*Settings › Costs*, last 7 days).
 
 ## 1. Finding PRs (no model)
 
-Every 45 s (`poll_interval_seconds`, a third as often while the window is hidden) `Hub.poll` runs
-GraphQL searches with `gh` on every account `gh` is logged into:
+Every `poll_interval_seconds` (45 s by default, 15 to 3600) `Hub.poll` runs GraphQL searches with `gh` on every account `gh` is logged into:
 
 - **Asked of you:** `search_query` (`review-requested:@me`), with reviews, CI, labels and who is
   asked since when: what sorts the list into *Needs you*, *Up next* and *When you have time*
@@ -52,6 +51,10 @@ GraphQL searches with `gh` on every account `gh` is logged into:
   `comment_followup_query`).
 - **Your own PRs** for *My PRs* (`mine_query`), at most every 90 s.
 - **Closed** ones you were part of, every 5 minutes.
+
+While the window is hidden it polls a third as often. When GitHub rate-limits, the interval
+doubles each time (up to 16 times) until a poll goes through; after *Renew login* it polls every
+15 s for 5 minutes, so the PRs are back as soon as access is granted.
 
 `core.reconcile` merges the answers into the list. A PR with new commits after a review goes back
 to *Review now*; the old review stays readable, marked as for an older commit.
