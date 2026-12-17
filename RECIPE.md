@@ -680,5 +680,9 @@ Start it with `HERDR_APP_HOME=<folder> herdr-app`; it opens a second window of t
 (the terminals on the left are your own, from herdr-core: crop to the panel). The pictures are
 the panel's 1124 × 1640 px at the right edge of `herdr-app shot`: the list with *My PRs* open
 (`pr-center.mine`), and `acme/api#412` (`pr-center.focus`, `pr-center.open`). Close the demo with
-`HERDR_APP_HOME=<folder> herdr-app do window.close`.
+`HERDR_APP_HOME=<folder> herdr-app do window.close`; its process keeps running without a window
+(and a new start of the demo hands over to it and hangs), so end it too: the `herdr-app` process
+whose environment has `HERDR_APP_HOME=<folder>` (`ps eww`).
+For the light look: `"appearance": "light", "theme": "paper"` in the demo's `settings.json`
+(checked for 0.4.0: list, detail page, settings and rail read well, nothing to change).
 
