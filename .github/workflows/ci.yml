@@ -27,7 +27,7 @@ jobs:
           node -e 'JSON.parse(require("fs").readFileSync("keys.json","utf8"))'
 
       - name: ShellCheck
-        run: shellcheck mods/pr-center/bin/*.sh scripts/link.sh tests/worker-smoke.sh
+        run: shellcheck mods/pr-center/bin/*.sh scripts/*.sh scripts/demo/gh tests/worker-smoke.sh
 
       - name: Worker smoke test (fake gh and claude)
         run: sh tests/worker-smoke.sh

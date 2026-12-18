@@ -193,6 +193,7 @@ it costs): [`docs/how-reviews-work.md`](docs/how-reviews-work.md).
 
 ```sh
 scripts/link.sh --watch        # install into Herdr and hot-reload on every change
+scripts/demo.sh                # a Herdr home with example data for screenshots (fake gh)
 node --test tests/*.test.mjs   # unit tests
 sh tests/worker-smoke.sh       # workers against a fake gh and agent
 ```
