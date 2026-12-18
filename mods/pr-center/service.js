@@ -319,7 +319,7 @@ class Hub {
       const r = await this.posix('wslpath -u "$1"', [script]).catch(() => null);
       if (r?.code === 0) script = r.stdout.trim();
     }
-    return ["sh", script, os.pm, ...items];
+    return [this.sh, script, os.pm, ...items];
   }
 
   // While a setup tab runs, check every few seconds (for a quarter of an hour) instead of every
@@ -853,7 +853,7 @@ class Hub {
     const t = this.t;
     const script = '"$0" auth refresh -h "$1"; s=$?; echo; if [ "$s" -eq 0 ]; then echo "$2"; else echo "$3 $s"; fi; printf "%s " "$4"; read -r _';
     run("tab.new", { name: t.login_tab, folder: home(), focus: true,
-      argv: ["sh", "-c", script, this.gh, host, t.login_done, t.login_failed, t.login_close] });
+      argv: [this.sh, "-c", script, this.gh, host, t.login_done, t.login_failed, t.login_close] });
     this.loginFixAt = Date.now();
     this.nextPollAt = Math.min(this.nextPollAt, Date.now() + 15000);
     this.changed();
@@ -1377,7 +1377,7 @@ class Hub {
       const clone = core.cloneUrl(entry.pr.url);
       // The commit the review saw (falling back to the PR's head, which checkout.sh records).
       if (clone && (await readMaybe(`${dir}/checkout`))?.trim() !== "yes") {
-        await exec("sh", [this.paths.checkout, dir, entry.pr.url, this.gh, clone, r.oid ?? ""], { timeout: 300000 }).catch(() => null);
+        await exec(this.sh, [this.paths.checkout, dir, entry.pr.url, this.gh, clone, r.oid ?? ""], { timeout: 300000 }).catch(() => null);
       }
       const src = `${dir}/${core.CHECKOUT_DIR}`;
       const fail = (why) => this.patchEntry(key, (e) => (e.review?.dir === dir ? { review: { ...e.review, checksError: why, checksErrorKind: null } } : {}));
@@ -1390,7 +1390,7 @@ class Hub {
         // Text files only (-I), a fixed string (-F), match counts per file (-c); the text is an
         // argument, never part of the command. grep exits 1 for no match, 2 for an error: an
         // error (or a timeout) leaves the check open instead of reading as "found nowhere".
-        const g = await exec("sh", ["-c", 'cd "$1" || exit 3; out=$(grep -rIcF -- "$2" . 2>/dev/null); s=$?; [ "$s" -le 1 ] || exit 2; printf "%s\\n" "$out" | grep -v ":0$" | head -n 500',
+        const g = await exec(this.sh, ["-c", 'cd "$1" || exit 3; out=$(grep -rIcF -- "$2" . 2>/dev/null); s=$?; [ "$s" -le 1 ] || exit 2; printf "%s\\n" "$out" | grep -v ":0$" | head -n 500',
           "sh", src, k.search], { timeout: 60000 }).catch(() => null);
         if (!g || g.code !== 0) { checks.push(k); continue; }
         const d = core.decideCheck(k, core.grepHits(g.stdout, "."), core.addedMatches(diff, k.search));
